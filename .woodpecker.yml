@@ -4,6 +4,7 @@ when:
 steps:
   check:
     image: golang:1.27
+    depends_on: []
     commands:
       - apt-get update -qq && apt-get install -y -qq libxml2-utils >/dev/null # xmllint: JPK_EWP against the MF schema
       - test -z "$(gofmt -l .)"
@@ -12,11 +13,13 @@ steps:
 
   lint:
     image: golangci/golangci-lint:v2.15.0
+    depends_on: []
     commands:
       - golangci-lint run ./...
 
   release:
     image: goreleaser/goreleaser:latest
+    depends_on: [check, lint]
     commands:
       - goreleaser release --clean
     environment:
