@@ -1,0 +1,52 @@
+# Buyer identification cases of an Invoify draft: what the receiver's country
+# and custom fields must turn into in FA(3). A byte-identical copy of this file
+# lives in ksef-cli (internal/convert/testdata/buyer-cases.tsv) and in
+# ryczalt-cli (internal/archive/testdata/buyer-cases.tsv); a change must be made
+# in both.
+#
+# fields: the receiver's custom fields as key=value pairs joined with ";".
+# kind: nip, vat, other, none, or refused (ksef-cli refuses to convert the draft).
+# code: PL for nip, the KodUE prefix for vat, the country written for other and
+# none (empty when unknown). id: the identifier as written, empty for none and refused.
+name	country	fields	kind	code	id
+nip-key	Polska	NIP=1234563218	nip	PL	1234563218
+nip-dashes	Polska	NIP=123-456-32-18	nip	PL	1234563218
+nip-as-pl-vat	Polska	VAT=PL1234563218	nip	PL	1234563218
+nip-as-pl-vat-spaced	Polska	VAT=pl 123 456 32 18	nip	PL	1234563218
+nip-with-pl-prefix	Polska	NIP=PL1234563218	nip	PL	1234563218
+nip-bad-check-digit	Polska	NIP=1234563219	refused		
+nip-foreign-number	Germany	NIP=DE450511115	refused		
+de-vat-key-vat	Germany	VAT=DE450511115	vat	DE	450511115
+de-vat-key-vat-id	Germany	VAT ID=DE450511115	vat	DE	450511115
+de-vat-key-vat-ue	Germany	VAT UE=DE450511115	vat	DE	450511115
+de-vat-key-vat-hyphen-ue	Germany	VAT-UE=DE450511115	vat	DE	450511115
+de-vat-key-nrvatue	Germany	NrVatUE=DE450511115	vat	DE	450511115
+de-vat-lower-case	Germany	VAT=de450511115	vat	DE	450511115
+de-vat-with-spaces	Germany	VAT=DE 450 511 115	vat	DE	450511115
+de-vat-key-lower-case	Germany	vat id=DE450511115	vat	DE	450511115
+greece-el	Greece	VAT=EL123456789	vat	EL	123456789
+greece-gr	Greece	VAT=GR123456789	vat	EL	123456789
+greece-el-no-country		VAT=EL123456789	vat	EL	123456789
+northern-ireland-xi		VAT=XI123456789	vat	XI	123456789
+northern-ireland-xi-gb	United Kingdom	VAT=XI123456789	vat	XI	123456789
+non-eu-vat-gb	United Kingdom	VAT=GB123456789	other	GB	GB123456789
+non-eu-vat-us	USA	VAT=US123456789	other	US	US123456789
+non-eu-vat-no-country		VAT=GB123456789	other	GB	GB123456789
+vat-without-prefix	Germany	VAT=450511115	refused		
+vat-not-a-number	Germany	VAT=n/a	refused		
+nrid-with-kodkraju	Germany	NrID=HRB 1;KodKraju=DE	other	DE	HRB 1
+nrid-country-name-en	Germany	NrID=HRB 1	other	DE	HRB 1
+nrid-country-name-pl	Niemcy	NrID=HRB 1	other	DE	HRB 1
+nrid-country-code	DE	NrID=HRB 1	other	DE	HRB 1
+nrid-country-el	EL	NrID=HRB 1	other	GR	HRB 1
+nrid-country-xx	XX	NrID=HRB 1	refused		
+nrid-country-unknown-name	Atlantis	NrID=HRB 1	refused		
+nrid-without-country		NrID=HRB 1	refused		
+country-only	Germany		none	DE	
+country-only-code	DE		none	DE	
+country-only-poland	Polska		none	PL	
+country-only-unknown	Atlantis		refused		
+empty-buyer			refused		
+nip-and-vat	Polska	NIP=1234563218;VAT=DE450511115	nip	PL	1234563218
+nip-and-nrid	Polska	NIP=1234563218;NrID=HRB 1	nip	PL	1234563218
+vat-and-nrid	Germany	VAT=DE450511115;NrID=HRB 1	vat	DE	450511115
