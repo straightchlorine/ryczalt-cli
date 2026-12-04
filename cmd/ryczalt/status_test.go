@@ -1,65 +1,59 @@
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/archive"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/archivetest"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/config"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/money"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/payments"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/tax"
 )
-
-// fakeNBPFlat answers every EUR lookup with 4.0000, published on the last
-// day asked for.
-func fakeNBPFlat(t *testing.T) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // eur/FROM/TO
-		_ = json.NewEncoder(w).Encode(map[string]any{"rates": []map[string]any{
-			{"no": "001/A/NBP/2026", "effectiveDate": parts[2], "mid": 4.0},
-		}})
-	}))
-
-	old := nbpURL
-	nbpURL = srv.URL
-	t.Cleanup(func() { nbpURL = old; srv.Close() })
-}
 
 // Five months invoiced at 3333 EUR (13 332.00 PLN each), June not invoiced
 // by 15 July, July in progress; payments as below. Worked out by hand:
-//   - ryczalt from 1 January: 1600 (1599.84), 3200, 4800, 6399, 7999 in total
+//   - ryczalt, cumulative from 1 January: 1600 (1599.84), 3200, 4800, 6399, 7999
 //   - health: revenue less social passes 60 000 in May (66 660 - 5 x 456.18)
 //   - 20 June 2026 is a Saturday, so May is due on Monday 22 June
 func TestStatus(t *testing.T) {
 	fakeNBPFlat(t)
 	files := map[string]string{}
-	for _, m := range []string{"02", "03", "04", "05", "06"} {
+	suffixes := []string{"02", "03", "04", "05", "06"}
+
+	for _, m := range suffixes {
 		start := "2026-" + m + "-01"
 		end := day(t, start).AddDate(0, 0, -1).Format(time.DateOnly)
-		files["2026-"+m+"/ksef-INV-"+m+".xml"] = fa("INV-"+m, start, end)
+		files["2026-"+m+"/INV-"+m+".xml"] = archivetest.FA("INV-"+m, start, end)
 	}
 
-	c := config{
-		archive: writeArchive(t, files), nip: testNIP, rate: "12", revenueBasis: "period_end",
-		businessStart: day(t, "2026-01-01"), preferentialUntil: day(t, "2027-12-01"), chorobowa: true,
+	c := config.Config{
+		Archive: archivetest.WriteTree(t, files), NIP: archivetest.NIP, Rate: "12", RevenueBasis: "period_end",
+		BusinessStart: day(t, "2026-01-01"), PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true,
 	}
 	today := day(t, "2026-07-20")
 
-	invs, found, err := readArchive(c.archive, c.nip)
+	invs, found, err := archive.Read(c.Archive, c.NIP)
 	if err != nil || len(found) > 0 {
 		t.Fatal(err, found)
 	}
 
 	// January to April paid on their deadlines, May's ryczalt late, June's
 	// ZUS early (June has no invoice yet), nothing for July
-	var pays []payment
+	var pays []payments.Payment
 	pay := func(on, period, kind string, g int64) {
-		pays = append(pays, payment{id: on + kind, paidOn: day(t, on), period: day(t, period+"-01"), kind: kind, grosze: g})
+		pays = append(pays, payments.Payment{ID: on + kind, PaidOn: day(t, on), Period: day(t, period+"-01"), Kind: kind, Grosze: g})
 	}
 
-	for i, due := range []string{"2026-02-20", "2026-03-20", "2026-04-20", "2026-05-20"} {
+	dues := []string{"2026-02-20", "2026-03-20", "2026-04-20", "2026-05-20"}
+
+	for i, due := range dues {
 		period := fmt.Sprintf("2026-%02d", i+1)
 		pay(due, period, "social", 45618)
 		pay(due, period, "health", 49835)
@@ -72,7 +66,7 @@ func TestStatus(t *testing.T) {
 	pay("2026-07-10", "2026-06", "social", 45618)
 	pay("2026-07-10", "2026-06", "health", 83058)
 
-	months, notes := buildYear(c, invs, pays, 2026, today, t.TempDir())
+	months, notes := tax.BuildYear(c, invs, pays, 2026, today, testPLN(t, c))
 	if len(notes) > 0 {
 		t.Fatal(notes)
 	}
@@ -83,7 +77,8 @@ func TestStatus(t *testing.T) {
 	}
 
 	r := newReport(out)
-	failed := printStatus(r, c, 2026, today, months, nil)
+	v := tax.StatusOf(c, 2026, today, months)
+	printStatus(r, v, nil)
 	if err := r.flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -114,118 +109,75 @@ Next payment  Thu 2026-08-20, for 2026-07
 	if string(b) != want {
 		t.Errorf("got\n%s\nwant\n%s", b, want)
 	}
-	if !failed {
+	if !v.Failed {
 		t.Error("a month without an invoice past the 15th must fail")
-	}
-}
-
-func TestMonthState(t *testing.T) {
-	m := month{start: day(t, "2026-10-01"), invoiced: true, due: day(t, "2026-11-20")}
-	cases := []struct{ today, text, level string }{
-		{"2026-10-31", "in progress", ""},
-		{"2026-11-01", "due in 19 days", ""},
-		{"2026-11-13", "due in 7 days", "WARN"},
-		{"2026-11-20", "due today", "WARN"},
-		{"2026-11-21", "zus, ryczalt", "FAIL"},
-	}
-
-	for _, c := range cases {
-		if text, level := monthState(m, day(t, c.today)); text != c.text || level != c.level {
-			t.Errorf("%s: got %q %q, want %q %q", c.today, text, level, c.text, c.level)
-		}
-	}
-
-	m.invoiced = false
-	if text, level := monthState(m, day(t, "2026-11-15")); level != "INFO" || !strings.Contains(text, "2026-11-16") {
-		t.Errorf("15 Nov 2026 is a Sunday, so the invoice is due on Monday the 16th: got %q %q", text, level)
-	}
-}
-
-func TestZusPhase(t *testing.T) {
-	c := config{ulgaUntil: day(t, "2025-11-01"), preferentialUntil: day(t, "2027-11-01")}
-	for m, want := range map[string]string{"2025-11-01": "ulga", "2025-12-01": "preferential", "2027-11-01": "preferential", "2027-12-01": "full"} {
-		if got := zusPhase(c, day(t, m)); got != want {
-			t.Errorf("%s: got %s, want %s", m, got, want)
-		}
-	}
-
-	if got := zusPhase(config{}, day(t, "2026-01-01")); got != "full" {
-		t.Errorf("no relief configured: got %s", got)
-	}
-}
-
-func TestWholePLN(t *testing.T) {
-	for g, want := range map[int64]int64{149: 100, 150: 200, 175802: 175800, 175850: 175900, -150: -200} {
-		if got := wholePLN(g); got != want {
-			t.Errorf("wholePLN(%d) = %d, want %d", g, got, want)
-		}
 	}
 }
 
 // Suspended months have nothing due, so the hint to record payments starts
 // at March, the first month with something to pay.
 func TestStatusHintSkipsSuspended(t *testing.T) {
-	c := config{rate: "12", revenueBasis: "period_end", businessStart: day(t, "2026-01-01"),
-		preferentialUntil: day(t, "2027-12-01"), chorobowa: true,
-		suspendedFrom: day(t, "2026-01-01"), suspendedUntil: day(t, "2026-02-01")}
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true,
+		SuspendedFrom: day(t, "2026-01-01"), SuspendedUntil: day(t, "2026-02-01")}
 
 	today := day(t, "2026-06-10")
-	months, _ := buildYear(c, nil, nil, 2026, today, t.TempDir())
+	months, _ := tax.BuildYear(c, nil, nil, 2026, today, testPLN(t, c))
 
 	r := newReport(nil)
-	printStatus(r, c, 2026, today, months, nil)
+	printStatus(r, tax.StatusOf(c, 2026, today, months), nil)
 	if want := "ryczalt paid --on-due 2026-03..2026-04\n"; !strings.Contains(r.b.String(), want) {
 		t.Errorf("want %q in:\n%s", want, r.b.String())
 	}
 }
 
-// A business that began in November 2026, with invoices for November and
-// December, as the status view of today shows it: this year's months with
-// last year's open ones in front, as cmdStatus builds them.
-func carryView(t *testing.T, c config, files map[string]string, pays []payment, today string) (string, bool) {
+// carryView returns the status view for the day today and whether it failed,
+// as cmdStatus builds it.
+func carryView(t *testing.T, c config.Config, files map[string]string, pays []payments.Payment, today string) (string, bool) {
 	t.Helper()
 	fakeNBPFlat(t)
 
-	c.archive, c.nip, c.rate, c.revenueBasis = writeArchive(t, files), testNIP, "12", "period_end"
-	c.preferentialUntil, c.chorobowa = day(t, "2027-12-01"), true
+	c.Archive, c.NIP, c.Rate, c.RevenueBasis = archivetest.WriteTree(t, files), archivetest.NIP, "12", "period_end"
+	c.PreferentialUntil, c.Chorobowa = day(t, "2027-12-01"), true
 
 	now := day(t, today)
 	oldClock := clock
 	clock = func() time.Time { return now.Add(12 * time.Hour) }
 	t.Cleanup(func() { clock = oldClock })
 
-	invs, _, err := readArchive(c.archive, c.nip)
-	if err != nil {
+	b := newBooks(c)
+	b.pln = testPLN(t, c)
+	if err := b.readInvoices(); err != nil {
 		t.Fatal(err)
 	}
 
-	months, _ := buildYear(c, invs, pays, now.Year(), now, t.TempDir())
-	carried, _ := carriedOver(c, invs, pays, now.Year(), now, t.TempDir())
+	b.pays = pays
+	v, _ := b.status(now.Year(), now)
 
 	r := newReport(nil)
-	failed := printStatus(r, c, now.Year(), now, append(carried, months...), nil)
+	printStatus(r, v, nil)
 
-	return r.b.String(), failed
+	return r.b.String(), v.Failed
 }
 
 func novDecFiles() map[string]string {
 	return map[string]string{
-		"2026-11/ksef-INV-11.xml": fa("INV-11", "2026-12-01", "2026-11-30"),
-		"2026-12/ksef-INV-12.xml": fa("INV-12", "2027-01-01", "2026-12-31"),
+		"2026-11/ksef-INV-11.xml": archivetest.FA("INV-11", "2026-12-01", "2026-11-30"),
+		"2026-12/ksef-INV-12.xml": archivetest.FA("INV-12", "2027-01-01", "2026-12-31"),
 	}
 }
 
-func paidMonth(t *testing.T, period string) []payment {
+func paidMonth(t *testing.T, period string) []payments.Payment {
 	on, p := day(t, "2026-12-15"), day(t, period+"-01")
-	return []payment{
-		{id: period + "s", paidOn: on, period: p, kind: "social", grosze: 45618},
-		{id: period + "h", paidOn: on, period: p, kind: "health", grosze: 49835},
-		{id: period + "r", paidOn: on, period: p, kind: "ryczalt", grosze: 160000},
+	return []payments.Payment{
+		{ID: period + "s", PaidOn: on, Period: p, Kind: "social", Grosze: 45618},
+		{ID: period + "h", PaidOn: on, Period: p, Kind: "health", Grosze: 49835},
+		{ID: period + "r", PaidOn: on, Period: p, Kind: "ryczalt", Grosze: 160000},
 	}
 }
 
 func TestStatusCarriesLastYear(t *testing.T) {
-	c := config{businessStart: day(t, "2026-11-01")}
+	c := config.Config{BusinessStart: day(t, "2026-11-01")}
 	pays := paidMonth(t, "2026-11")
 
 	out, failed := carryView(t, c, novDecFiles(), pays, "2027-01-10")
@@ -249,9 +201,9 @@ func TestStatusCarriesLastYear(t *testing.T) {
 
 func TestStatusYearSoFarIsThisYear(t *testing.T) {
 	files := novDecFiles()
-	files["2027-01/ksef-INV-01.xml"] = fa("INV-01", "2027-02-01", "2027-01-31")
+	files["2027-01/ksef-INV-01.xml"] = archivetest.FA("INV-01", "2027-02-01", "2027-01-31")
 
-	c := config{businessStart: day(t, "2026-11-01")}
+	c := config.Config{BusinessStart: day(t, "2026-11-01")}
 	out, _ := carryView(t, c, files, paidMonth(t, "2026-11"), "2027-02-05")
 
 	if !strings.Contains(out, "\n2026-12 ") || !strings.Contains(out, "Year so far   13 332.00 PLN revenue, health bracket up to 60k\n") {
@@ -262,26 +214,65 @@ func TestStatusYearSoFarIsThisYear(t *testing.T) {
 func TestStatusSettleLine(t *testing.T) {
 	both := "[ INFO ] 2026 still to settle: PIT-28 between 2027-02-15 and 2027-04-30, health settlement by 2027-05-20 (ryczalt year)\n"
 	health := "[ INFO ] 2026 still to settle: health settlement by 2027-05-20 (ryczalt year)\n"
-	c := config{businessStart: day(t, "2026-11-01")}
+	c := config.Config{BusinessStart: day(t, "2026-11-01")}
 
-	for today, want := range map[string]string{"2027-01-10": both, "2027-05-10": health, "2027-06-01": ""} {
+	cases := map[string]string{"2027-01-10": both, "2027-05-10": health, "2027-06-01": ""}
+
+	for today, want := range cases {
 		out, _ := carryView(t, c, novDecFiles(), nil, today)
 		if want == "" && strings.Contains(out, "still to settle") || !strings.Contains(out, want) {
 			t.Errorf("%s: want %q in:\n%s", today, want, out)
 		}
 	}
 
-	c.suspendedFrom = day(t, "2026-11-01")
+	c.SuspendedFrom = day(t, "2026-11-01")
 	if out, _ := carryView(t, c, nil, nil, "2027-01-10"); strings.Contains(out, "still to settle") {
 		t.Errorf("last year was suspended throughout:\n%s", out)
 	}
 }
 
+// On the day a deadline falls, it has not passed: the payment is next and not
+// overdue, the PIT-28 and the health settlement are still to do, and the
+// month due that day is left out of the hint to record payments. 20 January
+// 2027 is a Wednesday, 30 April 2027 a Friday, 20 May a Thursday; 20 March
+// 2027 is a Saturday, so February is due on Monday the 22nd.
+func TestStatusOnTheDeadline(t *testing.T) {
+	c := config.Config{BusinessStart: day(t, "2026-11-01")}
+	pays := paidMonth(t, "2026-11")
+
+	out, failed := carryView(t, c, novDecFiles(), pays, "2027-01-20")
+	if !strings.Contains(out, "Next payment  Wed 2027-01-20, for 2026-12\n") || failed {
+		t.Errorf("failed %v, want December next and not overdue:\n%s", failed, out)
+	}
+
+	cases := map[string]string{
+		"2027-04-30": "PIT-28 between 2027-02-15 and 2027-04-30, health settlement by 2027-05-20",
+		"2027-05-01": "2026 still to settle: health settlement by 2027-05-20",
+		"2027-05-20": "2026 still to settle: health settlement by 2027-05-20",
+	}
+
+	for today, want := range cases {
+		if out, _ := carryView(t, c, novDecFiles(), nil, today); !strings.Contains(out, want) {
+			t.Errorf("%s: want %q in:\n%s", today, want, out)
+		}
+	}
+
+	if out, _ := carryView(t, c, novDecFiles(), nil, "2027-05-21"); strings.Contains(out, "still to settle") {
+		t.Errorf("21 May: the settlement is overdue and no longer listed:\n%s", out)
+	}
+
+	if out, _ := carryView(t, c, nil, nil, "2027-03-22"); !strings.Contains(out, "ryczalt paid --on-due 2027-01\n") {
+		t.Errorf("on the day February is due the hint stops at January:\n%s", out)
+	}
+	if out, _ := carryView(t, c, nil, nil, "2027-03-23"); !strings.Contains(out, "ryczalt paid --on-due 2027-01..2027-02\n") {
+		t.Errorf("a day later it includes February:\n%s", out)
+	}
+}
+
 // The hint to record payments speaks for this year's months. Carried months
-// are the unpaid ones of a year that has payments, so they neither trigger
-// it nor enter its range.
+// are last year's open ones, so they neither trigger it nor enter its range.
 func TestStatusHintIsForThisYear(t *testing.T) {
-	c := config{businessStart: day(t, "2026-11-01")}
+	c := config.Config{BusinessStart: day(t, "2026-11-01")}
 
 	// January: November and December are carried and overdue, nothing of 2027 is due yet
 	out, _ := carryView(t, c, nil, nil, "2027-01-25")
@@ -296,10 +287,10 @@ func TestStatusHintIsForThisYear(t *testing.T) {
 	}
 }
 
-// Outside the window the view is what it always was.
+// With no previous year to settle, the view has no carried months and no settle line.
 func TestStatusOutsideWindowUnchanged(t *testing.T) {
-	c := config{businessStart: day(t, "2026-10-01")}
-	files := map[string]string{"2026-10/ksef-INV-10.xml": fa("INV-10", "2026-11-01", "2026-10-31")}
+	c := config.Config{BusinessStart: day(t, "2026-10-01")}
+	files := map[string]string{"2026-10/ksef-INV-10.xml": archivetest.FA("INV-10", "2026-11-01", "2026-10-31")}
 
 	out, failed := carryView(t, c, files, nil, "2026-11-25")
 	want := `ryczalt 2026
@@ -322,5 +313,120 @@ Overdue       Fri 2026-11-20, for 2026-10
 `
 	if out != want || !failed {
 		t.Errorf("failed %v:\n%s", failed, out)
+	}
+}
+
+// A suspended month with an invoice owes ryczalt but no ZUS: the next
+// payment has no zus row, not one that says "paid 0001-01-01".
+func TestNextPaymentSuspendedMonthHasNoZus(t *testing.T) {
+	fakeNBPFlat(t)
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-03-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true,
+		SuspendedFrom: day(t, "2026-03-01"), SuspendedUntil: day(t, "2026-03-01")}
+	mar := archive.Invoice{Number: "INV-03", Issued: day(t, "2026-04-01"), ServiceEnd: day(t, "2026-03-31"),
+		Currency: "EUR", Total: money.Rat(333300)}
+	today := day(t, "2026-04-10")
+
+	months, _ := tax.BuildYear(c, []archive.Invoice{mar}, nil, 2026, today, testPLN(t, c))
+	r := newReport(nil)
+	printStatus(r, tax.StatusOf(c, 2026, today, months), nil)
+
+	out := r.b.String()
+	if !strings.Contains(out, "Next payment  Mon 2026-04-20, for 2026-03\n") ||
+		!strings.Contains(out, "\n  ryczalt") || strings.Contains(out, "\n  zus") || strings.Contains(out, "0001-01-01") {
+		t.Errorf("want ryczalt and no zus under the next payment:\n%s", out)
+	}
+}
+
+// A return filed before 15 February counts as filed on it (art. 21 ust. 2
+// pkt 2), so the window opens on the 15th even on a Sunday, as in 2026.
+func TestStatusPITWindowStartsOnThe15th(t *testing.T) {
+	c := config.Config{BusinessStart: day(t, "2025-11-01")}
+	out, _ := carryView(t, c, nil, nil, "2026-01-10")
+
+	want := "[ INFO ] 2025 still to settle: PIT-28 between 2026-02-15 and 2026-04-30, health settlement by 2026-05-20 (ryczalt year)\n"
+	if !strings.Contains(out, want) {
+		t.Errorf("want %q in:\n%s", want, out)
+	}
+}
+
+// With an invoice that has no NBP rate the revenue is n/a, and so is the
+// bracket that follows from it.
+func TestStatusYearSoFarWithoutRate(t *testing.T) {
+	fakeNBPDownFor(t, "2026-03-30")
+
+	c := config.Config{BusinessStart: day(t, "2026-01-01"), Archive: archivetest.WriteTree(t, map[string]string{
+		"2026-04/INV-03.xml": archivetest.FA("INV-03", "2026-04-01", "2026-03-31"),
+	}), NIP: archivetest.NIP, Rate: "12", RevenueBasis: "period_end", PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true}
+	today := day(t, "2026-04-10")
+
+	invs, _, err := archive.Read(c.Archive, c.NIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	months, _ := tax.BuildYear(c, invs, nil, 2026, today, testPLN(t, c))
+	r := newReport(nil)
+	printStatus(r, tax.StatusOf(c, 2026, today, months), nil)
+
+	if want := "Year so far   n/a PLN revenue, health bracket n/a\n"; !strings.Contains(r.b.String(), want) {
+		t.Errorf("want %q in:\n%s", want, r.b.String())
+	}
+}
+
+// --year takes the same years as rules does, and an empty --today is refused.
+func TestStatusFlagsAreChecked(t *testing.T) {
+	years := []string{"-1", "20", "1999", "0", "", "2026-10", "abc"}
+
+	for _, year := range years {
+		_, err := run(t, cmdStatus, "--year", year)
+
+		var exit exitError
+		if want := "--year wants a year like 2026, got " + strconv.Quote(year); !errors.As(err, &exit) || exit.code != 2 || err.Error() != want {
+			t.Errorf("--year %q: got %v, want %q", year, err, want)
+		}
+	}
+
+	_, err := run(t, cmdStatus, "--today", "")
+
+	var exit exitError
+	if want := `--today wants a date like 2026-11-20, got ""`; !errors.As(err, &exit) || exit.code != 2 || err.Error() != want {
+		t.Errorf("empty --today: got %v, want %q", err, want)
+	}
+}
+
+// A year before the business started has no months, but the warnings about the archive
+// still show: they do not depend on the months.
+func TestStatusWithoutMonthsShowsArchiveWarnings(t *testing.T) {
+	fakeNBPFlat(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	root := archivetest.WriteTree(t, map[string]string{"2026-03/INV-02.xml": "not an invoice"})
+	cfg := writeConfig(t, root, "business_start=2025-06", "business_start=2027-01", "ulga_until=2025-12", "ulga_until=")
+
+	out, err := run(t, cmdStatus, "-c", cfg, "--today", "2026-11-20", "--year", "2026")
+	if !strings.Contains(out, "No months of business in 2026 up to today.\n") ||
+		!strings.Contains(out, "[ WARN ]") || !strings.Contains(out, "INV-02.xml") {
+		t.Errorf("want the empty year and the warning about INV-02.xml:\n%s", out)
+	}
+
+	if err != nil {
+		t.Errorf("status fails only on a month that failed, got %v", err)
+	}
+}
+
+// An FP/FS that the rules do not know is shown as n/a, as the social and health next to
+// it are, and not left out as if none were due.
+func TestStatusNextPaymentShowsUnknownFPFS(t *testing.T) {
+	today := day(t, "2030-03-10")
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2030-01-01"),
+		PreferentialUntil: day(t, "2031-12-01"), Chorobowa: true}
+	months, _ := tax.BuildYear(c, nil, nil, 2030, today, testPLN(t, c))
+
+	r := newReport(nil)
+	printStatus(r, tax.StatusOf(c, 2030, today, months), nil)
+
+	if want := "social n/a, health n/a, FP/FS n/a\n"; !strings.Contains(r.b.String(), want) {
+		t.Errorf("want %q in:\n%s", want, r.b.String())
 	}
 }

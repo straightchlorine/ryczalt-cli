@@ -1,106 +1,244 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
+
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/archive"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/calendar"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/config"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/money"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/nbp"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/tax"
 )
 
-const invoifyDate = "2006-01-02T15:04:05.000Z"
+// newDates are the days a new invoice is for: the month of work, as its first
+// and its last day, and the day of issue.
+type newDates struct {
+	service, serviceTo, issued time.Time
+}
 
-var (
-	// the sentences the earlier invoices carry; new rewrites their dates
-	// and amounts and leaves everything else as it was
-	rateSentence   = regexp.MustCompile(`exchange rate on \d{2}\.\d{2}\.\d{4}: [\d.]+ PLN`)
-	periodSentence = regexp.MustCompile(`from \d{2} [A-Z][a-z]+ \d{4} to \d{2} [A-Z][a-z]+ \d{4}`)
-)
+// workDates works out the dates of a new invoice. The month of work is month
+// when one is named, else the month before today; it is issued on the first of
+// the next month, or today if later, or on date when one is given.
+func workDates(today time.Time, month string, named bool, date string) (newDates, error) {
+	service := time.Date(today.Year(), today.Month()-1, 1, 0, 0, 0, 0, time.UTC)
+	if named {
+		t, err := time.Parse("2006-01", month)
+		if err != nil {
+			return newDates{}, usagef("month %q is not like 2026-11", month)
+		}
+		service = t
+	}
 
-// latestInvoify finds the newest month folder before folder with a
-// readable invoice.json, to copy the next invoice from.
-func latestInvoify(root, folder string) (string, error) {
-	dirs, err := os.ReadDir(root)
+	d := newDates{service: service, serviceTo: service.AddDate(0, 1, -1), issued: service.AddDate(0, 1, 0)}
+	if today.After(d.issued) {
+		d.issued = today
+	}
+
+	if date != "" {
+		t, err := time.Parse(time.DateOnly, date)
+		if err != nil {
+			return newDates{}, usagef("--date wants a date like 2026-12-01, got %q", date)
+		}
+		d.issued = t
+	}
+
+	if d.issued.Before(d.serviceTo) {
+		return newDates{}, fmt.Errorf("issue date %s is before the work ends on %s",
+			d.issued.Format(time.DateOnly), d.serviceTo.Format(time.DateOnly))
+	}
+
+	return d, nil
+}
+
+// newDraft is a new invoice as it is to be written, with what the command
+// reports about it.
+type newDraft struct {
+	number   string
+	inv      archive.Invoice // currency and total, as the report shows them
+	dates    newDates
+	due      time.Time
+	rate     nbp.Rate
+	revenue  int64
+	file     []byte // the invoice.json to write
+	notes    []string
+	tmplPath string // where the draft was copied from, for messages
+}
+
+// newTemplate is the invoice a new one is copied from: the newest readable
+// draft in a folder before the month of issue.
+type newTemplate struct {
+	path string
+	text []byte
+	prev archive.Invoice // what the draft says about itself
+}
+
+// loadTemplate reads the draft that a new invoice for folder is copied from.
+func loadTemplate(root, folder string) (newTemplate, error) {
+	path, err := archive.LatestDraft(root, folder)
 	if err != nil {
-		return "", err
+		return newTemplate{}, err
 	}
 
-	slices.Reverse(dirs)
-	for _, d := range dirs {
-		if !folderName.MatchString(d.Name()) || d.Name() >= folder {
-			continue
-		}
-
-		p := filepath.Join(root, d.Name(), "invoice.json")
-		if b, err := os.ReadFile(p); err == nil {
-			if _, err := readInvoify(b); err == nil {
-				return p, nil
-			}
-		}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return newTemplate{}, err
 	}
 
-	return "", fmt.Errorf("no invoice.json before %s in %s to start from", folder, root)
+	prev, _, _ := archive.ReadDraft(text)
+
+	return newTemplate{path: path, text: text, prev: prev}, nil
 }
 
-// nextInvoify copies the template's Invoify JSON with what changes from
-// month to month filled in. Fields it does not know are kept untouched.
-func nextInvoify(tmpl []byte, number string, issued, due, serviceFrom, serviceTo time.Time, rate nbpRate, pln int64) ([]byte, []string, error) {
-	dec := json.NewDecoder(bytes.NewReader(tmpl))
-	dec.UseNumber() // keep every number exactly as written
-	var doc map[string]any
-	if err := dec.Decode(&doc); err != nil {
-		return nil, nil, err
+// draftNew builds the invoice.json for number from the template, after
+// refusing a number that invs holds. It also refuses a draft that every other
+// command would count as work for another month. It does not write the draft.
+func draftNew(c config.Config, invs []archive.Invoice, pln tax.PLNFunc, tmpl newTemplate, number string, d newDates) (newDraft, error) {
+	if i := slices.IndexFunc(invs, func(v archive.Invoice) bool { return v.Number == number }); i >= 0 {
+		return newDraft{}, fmt.Errorf("invoice %s already exists (%s); give another --number", number, invs[i].Source)
 	}
 
-	d, ok := doc["details"].(map[string]any)
-	if !ok {
-		return nil, nil, errors.New("template has no details")
+	due := calendar.ShiftDeadline(c.ClientCalendar, d.issued.AddDate(0, 0, c.PaymentDays))
+
+	inv := archive.Invoice{Number: number, Issued: d.issued, ServiceEnd: d.serviceTo, Currency: tmpl.prev.Currency, Total: tmpl.prev.Total}
+	if inv.Currency == "PLN" {
+		return newDraft{}, errors.New("new handles foreign-currency invoices only so far")
 	}
 
-	var notes []string
-	d["invoiceNumber"] = number
-	d["invoiceDate"] = issued.Format(invoifyDate)
-	d["dueDate"] = due.Format(invoifyDate)
-
-	published, _ := time.Parse(time.DateOnly, rate.Date)
-	rateText := fmt.Sprintf("exchange rate on %s: %d.%02d PLN", published.Format("02.01.2006"), pln/100, pln%100)
-
-	items, _ := d["items"].([]any)
-	first, _ := func() (map[string]any, bool) {
-		if len(items) == 0 {
-			return nil, false
-		}
-		m, ok := items[0].(map[string]any)
-		return m, ok
-	}()
-
-	if desc, _ := first["description"].(string); rateSentence.MatchString(desc) {
-		first["description"] = rateSentence.ReplaceAllString(desc, rateText)
-	} else {
-		notes = append(notes, "the first item's description has no exchange rate sentence; add the PLN amount by hand")
+	revenue, rate, err := pln(inv)
+	if err != nil {
+		return newDraft{}, err
 	}
 
-	periodText := "from " + serviceFrom.Format("02 January 2006") + " to " + serviceTo.Format("02 January 2006")
-	if terms, _ := d["paymentTerms"].(string); periodSentence.MatchString(terms) {
-		d["paymentTerms"] = periodSentence.ReplaceAllString(terms, periodText)
-	} else {
-		notes = append(notes, "payment terms have no service period sentence; add it by hand")
+	fields := archive.DraftFields{
+		Issued:      d.issued,
+		Due:         due,
+		ServiceFrom: d.service,
+		ServiceTo:   d.serviceTo,
+		RateDate:    rate.Date,
+		PLN:         revenue,
 	}
 
-	out, err := json.Marshal(doc)
-	return append(out, '\n'), notes, err
+	out, notes, err := archive.NextDraft(tmpl.text, number, fields)
+	if err != nil {
+		return newDraft{}, fmt.Errorf("%s: %w", tmpl.path, err)
+	}
+
+	// the month of work is read from the period sentence, but only within
+	// archive.MaxLateMonths of the issue month; otherwise from the issue date alone
+	if read, _, err := archive.ReadDraft(out); err != nil {
+		return newDraft{}, fmt.Errorf("%s: %w", tmpl.path, err)
+	} else if read.ServiceEnd.Format("2006-01") != d.service.Format("2006-01") {
+		return newDraft{}, fmt.Errorf("a draft issued on %s would count as work for %s, not %s: "+
+			"the work is read from the period sentence in the payment terms, and only when the invoice is issued "+
+			"within %d months of the work; issue it within %d months of the work, "+
+			"and keep the sentence \"from DD Month YYYY to DD Month YYYY\" in the template's payment terms",
+			d.issued.Format(time.DateOnly), read.ServiceEnd.Format("2006-01"), d.service.Format("2006-01"),
+			archive.MaxLateMonths, archive.MaxLateMonths)
+	}
+
+	return newDraft{
+		number: number, inv: inv, dates: d, due: due, rate: rate, revenue: revenue,
+		file: out, notes: notes, tmplPath: tmpl.path,
+	}, nil
 }
 
+// writeNewFile creates path with data, never over a file that is there.
+func writeNewFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+
+	return createNew(path, 0o644, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+// createNew creates path with mode perm and lets fill write it, never over a
+// file that is there. The data is on disk before it returns. A file that could
+// not be written whole is removed: a partial archive file is worse than none.
+func createNew(path string, perm os.FileMode, fill func(f *os.File) error) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s already exists, leaving it alone", path)
+	}
+	if err != nil {
+		return err
+	}
+
+	err = fill(f)
+	if err == nil {
+		err = f.Sync() // so that a crash leaves no empty file the caller counts as written
+	}
+
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+
+	if err != nil {
+		_ = os.Remove(path) // the write error is the one to report
+		return fmt.Errorf("%s: %w", path, err)
+	}
+
+	return nil
+}
+
+// monthAfterNew is the month of work computed with the new invoice in the
+// archive, to show what the month costs. It is false when the month cannot be computed.
+func monthAfterNew(c config.Config, service, today time.Time) (tax.Month, bool) {
+	after := newBooks(c)
+	if err := after.readInvoices(); err != nil {
+		return tax.Month{}, false
+	}
+
+	_ = after.readPayments() // without them the month shows what is due, not what is paid
+	months := after.year(service.Year(), today)
+	i := slices.IndexFunc(months, func(m tax.Month) bool { return m.Start.Equal(service) })
+	if i < 0 {
+		return tax.Month{}, false
+	}
+
+	return months[i], true
+}
+
+// printNew says where a new invoice was written and what its month costs.
+func printNew(path string, d newDraft, cost tax.Month, haveCost bool) error {
+	w := newReport(os.Stdout)
+	label := func(s string) string { return paint(w, dim, fmt.Sprintf("         %-9s", s)) }
+
+	w.printf("%s wrote %s\n", tag(w, green, "OK"), path)
+	w.printf("%s %s, issued %s, due %s\n", label("invoice"), paint(w, bold, d.number), shortDay(d.dates.issued), shortDay(d.due))
+	w.printf("%s %s to %s\n", label("work"), d.dates.service.Format(time.DateOnly), d.dates.serviceTo.Format(time.DateOnly))
+	w.printf("%s %s PLN per %s, NBP table %s of %s\n", label("rate"), d.rate.Mid, d.inv.Currency, d.rate.Table, d.rate.Date)
+	w.printf("%s %s %s = %s PLN\n", label("revenue"), d.inv.Total.FloatString(2), d.inv.Currency,
+		paint(w, bold, money.Text(money.Amount{Grosze: d.revenue, Status: money.Official})))
+
+	if haveCost {
+		zus := cost.ZUSDue()
+		total := zus.Plus(cost.Ryczalt)
+		w.printf("%s by %s: ryczalt %s*, zus %s, total %s PLN\n", label("to pay"), shortDay(cost.Due),
+			money.ShortText(cost.Ryczalt), money.Text(zus), paint(w, bold, money.Text(total)))
+	}
+
+	w.printf("%s copied from %s; review the notes in Invoify before exporting\n",
+		tag(w, cyan, "INFO"), filepath.Join(filepath.Base(filepath.Dir(d.tmplPath)), archive.DraftName))
+	for _, n := range d.notes {
+		w.println(tag(w, yellow, "WARN"), n)
+	}
+
+	return w.flush()
+}
+
+// cmdNew writes the next invoice.json into the issue month's folder, never over an existing one.
 func cmdNew(args []string) error {
-	flags := flag.NewFlagSet("new", flag.ContinueOnError)
-	cfgFlag := flags.String("c", "", "config file")
+	flags, cfgFlag := commandFlags("new")
 	dateFlag := flags.String("date", "", "issue `DATE` (default the 1st of the next month, or today if later)")
 	numberFlag := flags.String("number", "", "invoice `NUMBER` (default the previous one, renumbered)")
 
@@ -110,144 +248,53 @@ func cmdNew(args []string) error {
 	}
 
 	if err := parseFlags(flags, args); err != nil {
-		return exitError{2, err}
+		return usagef("%w", err)
+	}
+	if flags.NArg() > 1 {
+		flags.Usage()
+		return usagef("too many arguments")
 	}
 
 	today := todayWarsaw()
-	service := time.Date(today.Year(), today.Month()-1, 1, 0, 0, 0, 0, time.UTC)
-	switch flags.NArg() {
-	case 0:
-	case 1:
-		t, err := time.Parse("2006-01", flags.Arg(0))
-		if err != nil {
-			return exitError{2, fmt.Errorf("month %q is not like 2026-11", flags.Arg(0))}
-		}
-		service = t
-	default:
-		flags.Usage()
-		return exitError{2, errors.New("too many arguments")}
-	}
-
-	serviceTo := service.AddDate(0, 1, -1)
-	issued := service.AddDate(0, 1, 0)
-	if today.After(issued) {
-		issued = today
-	}
-
-	if *dateFlag != "" {
-		t, err := time.Parse(time.DateOnly, *dateFlag)
-		if err != nil {
-			return exitError{2, fmt.Errorf("--date wants a date like 2026-12-01, got %q", *dateFlag)}
-		}
-		issued = t
-	}
-
-	if issued.Before(serviceTo) {
-		return fmt.Errorf("issue date %s is before the work ends on %s", issued.Format(time.DateOnly), serviceTo.Format(time.DateOnly))
-	}
-
-	folder := issued.Format("2006-01")
-
-	c, err := loadConfig(*cfgFlag)
+	dates, err := workDates(today, flags.Arg(0), flags.NArg() == 1, *dateFlag)
 	if err != nil {
 		return err
 	}
 
-	tmplPath, err := latestInvoify(c.archive, folder)
+	folder := dates.issued.Format("2006-01")
+
+	b, err := openBooks(*cfgFlag)
 	if err != nil {
 		return err
 	}
 
-	tmpl, err := os.ReadFile(tmplPath)
+	c := b.c
+
+	tmpl, err := loadTemplate(c.Archive, folder)
 	if err != nil {
 		return err
 	}
 
-	prev, _ := readInvoify(tmpl)
-
-	number := *numberFlag
-	if number == "" {
-		prevFolder := prev.issued.Format("2006-01")
-		if !strings.Contains(prev.number, prevFolder) {
-			return fmt.Errorf("cannot tell the next number from %s; give --number", prev.number)
-		}
-		number = strings.Replace(prev.number, prevFolder, folder, 1)
-	}
-
-	if invs, _, err := readArchive(c.archive, c.nip); err == nil {
-		if i := slices.IndexFunc(invs, func(v invoice) bool { return v.number == number }); i >= 0 {
-			return fmt.Errorf("invoice %s already exists (%s); give another --number", number, invs[i].source)
-		}
-	}
-
-	due := shiftDeadline(c.clientCalendar, issued.AddDate(0, 0, c.paymentDays))
-
-	inv := invoice{number: number, issued: issued, serviceEnd: serviceTo, currency: prev.currency, total: prev.total}
-	if inv.currency == "PLN" {
-		return errors.New("new handles foreign-currency invoices only so far")
-	}
-
-	revenue, rate, err := revenuePLN(inv, c.revenueBasis, cacheDir())
+	number, err := archive.NextNumber(tmpl.prev, *numberFlag, folder)
 	if err != nil {
 		return err
 	}
 
-	out, notes, err := nextInvoify(tmpl, number, issued, due, service, serviceTo, rate, revenue)
-	if err != nil {
-		return fmt.Errorf("%s: %w", tmplPath, err)
-	}
-
-	path := filepath.Join(c.archive, folder, "invoice.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := b.readInvoices(); err != nil {
 		return err
 	}
 
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s already exists, leaving it alone", path)
-	}
+	draft, err := draftNew(c, b.invs, b.pln, tmpl, number, dates)
 	if err != nil {
 		return err
 	}
 
-	if _, err := f.Write(out); err != nil {
-		_ = f.Close() // the write error is the one to report
-		return err
-	}
-	if err := f.Close(); err != nil {
+	path := filepath.Join(c.Archive, folder, archive.DraftName)
+	if err := writeNewFile(path, draft.file); err != nil {
 		return err
 	}
 
-	w := newReport(os.Stdout)
-	day := func(t time.Time) string { return t.Weekday().String()[:3] + " " + t.Format(time.DateOnly) }
-	label := func(s string) string { return paint(w, dim, fmt.Sprintf("         %-9s", s)) }
+	cost, haveCost := monthAfterNew(c, dates.service, today)
 
-	w.printf("%s wrote %s\n", tag(w, green, "OK"), path)
-	w.printf("%s %s, issued %s, due %s\n", label("invoice"), paint(w, bold, number), day(issued), day(due))
-	w.printf("%s %s to %s\n", label("work"), service.Format(time.DateOnly), serviceTo.Format(time.DateOnly))
-	w.printf("%s %s PLN per %s, NBP table %s of %s\n", label("rate"), rate.Mid, inv.currency, rate.Table, rate.Date)
-	w.printf("%s %s %s = %s PLN\n", label("revenue"), inv.total.FloatString(2), inv.currency,
-		paint(w, bold, plnText(amount{revenue, official})))
-
-	// what the month will cost, with the new invoice in the archive
-	invs, _, err := readArchive(c.archive, c.nip)
-	if err == nil {
-		pays, _, _ := readPayments(c.archive)
-		months, _ := buildYear(c, invs, pays, service.Year(), today, cacheDir())
-		if i := slices.IndexFunc(months, func(m month) bool { return m.start.Equal(service) }); i >= 0 {
-			m := months[i]
-			zus := m.zusDue()
-			total := amount{zus.grosze + m.ryczalt.grosze, min(zus.status, m.ryczalt.status)}
-			w.printf("%s by %s: ryczalt %s*, zus %s, total %s PLN\n", label("to pay"), day(m.due),
-				strings.TrimSuffix(plnText(m.ryczalt), ".00"), plnText(zus), paint(w, bold, plnText(total)))
-		}
-	}
-
-	w.printf("%s copied from %s; review the notes in Invoify before exporting\n",
-		tag(w, cyan, "INFO"), filepath.Join(filepath.Base(filepath.Dir(tmplPath)), "invoice.json"))
-	for _, n := range notes {
-		w.println(tag(w, yellow, "WARN"), n)
-	}
-
-	return w.flush()
+	return printNew(path, draft, cost, haveCost)
 }

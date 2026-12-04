@@ -32,8 +32,8 @@ business_start=
 # When revenue arises; ask your accountant, the tool does not decide:
 #   period_end  last day of the settlement period agreed in the contract
 #               (art. 14 ust. 1e ustawy o PIT), e.g. a monthly retainer
-#   service     the day the service is done, unless the invoice or the
-#               payment comes earlier (art. 14 ust. 1c)
+#   service     the day the service is done, unless the invoice is issued
+#               earlier (art. 14 ust. 1c); payments are not recorded
 revenue_basis=
 
 [zus]
@@ -58,7 +58,7 @@ payment_days=7
 # Add the days only the client's town keeps, e.g. DE-BY +08-15 for Munich.
 calendar=
 
-[ksef]   # how ryczalt send reaches ksef-cli; both optional
+[ksef]   # how ryczalt send and check reach ksef-cli; both optional
 # bin=ksef                      # the ksef-cli binary, default: ksef on PATH
 # config=~/.config/ksef.conf    # passed as KSEF_CONFIG, default: ksef-cli's own
 

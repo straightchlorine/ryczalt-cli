@@ -1,144 +1,266 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
-	"cmp"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/archive"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/config"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/nbp"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/tax"
 )
 
-// syncExcludes keep Syncthing's own files out of the off-site copy.
-var syncExcludes = []string{".stfolder", ".stignore", ".stversions/*", "*/.stversions/*", "*.sync-conflict-*"}
+// pickDraft is the invoice a send is about: of the drafts from the KSeF start
+// on that have no KSeF number yet, the one for the work of month (YYYY-MM)
+// when one is named, else the only one.
+func pickDraft(invs []archive.Invoice, month string, named bool) (archive.Invoice, error) {
+	todo := archive.UnsentDrafts(invs)
 
-// syncArgs is the aws command line that pushes the archive to R2.
-func syncArgs(c config, del, dry bool) []string {
-	a := []string{"s3", "sync", c.archive, "s3://" + c.r2Bucket + "/"}
-	if c.r2Profile != "" {
-		a = append(a, "--profile", c.r2Profile)
-	}
-	if c.r2Endpoint != "" {
-		a = append(a, "--endpoint-url", c.r2Endpoint)
-	}
+	if named {
+		m, err := time.Parse("2006-01", month)
+		if err != nil {
+			return archive.Invoice{}, usagef("month %q is not like 2026-11", month)
+		}
 
-	for _, x := range syncExcludes {
-		a = append(a, "--exclude", x)
-	}
-
-	if del {
-		a = append(a, "--delete")
-	}
-	if dry {
-		a = append(a, "--dryrun")
+		todo = slices.DeleteFunc(todo, func(inv archive.Invoice) bool {
+			return inv.ServiceEnd.Year() != m.Year() || inv.ServiceEnd.Month() != m.Month()
+		})
 	}
 
-	return a
+	switch {
+	case len(todo) == 0 && named:
+		return archive.Invoice{}, errors.New("no invoice for work in " + month + " is waiting to be sent")
+	case len(todo) == 0:
+		return archive.Invoice{}, errors.New("no invoice waiting to be sent (every invoice.json has a KSeF number)")
+	case len(todo) > 1:
+		var names []string
+		for _, inv := range todo {
+			names = append(names, inv.Number+" ("+inv.ServiceEnd.Format("2006-01")+")")
+		}
+		return archive.Invoice{}, usagef("several invoices wait to be sent: %s; name the month of work",
+			strings.Join(names, ", "))
+	}
+
+	return todo[0], nil
 }
 
-// pushToR2 copies the archive up; it never pulls, so the archive stays the
-// original and R2 the copy.
-func pushToR2(c config, del, dry bool) error {
-	cmd := exec.Command("aws", syncArgs(c, del, dry)...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("aws s3 sync: %w", err)
+// sendRate is the NBP rate to pass to ksef, so that the XML carries the rate
+// the revenue register uses. A PLN invoice has none, so it gets the zero rate.
+// Without it ksef-cli would choose its own rate date.
+func sendRate(inv archive.Invoice, pln tax.PLNFunc) (nbp.Rate, error) {
+	if inv.Currency == "PLN" {
+		return nbp.Rate{}, nil
+	}
+
+	_, rate, err := pln(inv)
+	return rate, err
+}
+
+// sendJob is what a send needs once the invoice is picked and ksef-cli is
+// checked: the invoice and its draft, the files ksef writes beside it, the rate
+// and the settings of ksef-cli. leftOver says the XML was there before the send.
+type sendJob struct {
+	inv      archive.Invoice
+	src      string
+	out      string
+	upo      string
+	rate     nbp.Rate
+	settings map[string]string
+	leftOver bool
+}
+
+// prepareSend picks the invoice to send and checks everything that can be
+// checked before ksef asks: that it is not sent already, that ksef-cli can say
+// its settings, and that the rate is known.
+func prepareSend(c config.Config, month string, named bool) (sendJob, error) {
+	invs, _, err := archive.Read(c.Archive, c.NIP)
+	if err != nil {
+		return sendJob{}, err
+	}
+
+	inv, err := pickDraft(invs, month, named)
+	if err != nil {
+		return sendJob{}, err
+	}
+
+	src := filepath.Join(c.Archive, inv.Source)
+	out := filepath.Join(filepath.Dir(src), archive.KSeFXMLName(inv.Number))
+	upo := filepath.Join(filepath.Dir(src), archive.KSeFReceiptName(inv.Number))
+	if _, err := os.Stat(upo); err == nil {
+		return sendJob{}, fmt.Errorf("%s exists: %s looks sent already", upo, inv.Number)
+	}
+
+	// A ksef-cli without the config command also exits 0 without a receipt when
+	// KSeF took the invoice but the receipt could not be saved, and settleSend
+	// would then remove the XML. A ksef-cli that has the command exits 0 without
+	// a receipt only when the user declined.
+	settings, err := ksefConfig(c)
+	var missing *ksefMissing
+	var exited *exec.ExitError
+	switch {
+	case errors.As(err, &missing):
+		return sendJob{}, err
+	case errors.As(err, &exited):
+		return sendJob{}, fmt.Errorf("%w; ryczalt send needs a ksef-cli newer than 0.8.0", err)
+	case err != nil:
+		return sendJob{}, err
+	case settings["env"] == "":
+		return sendJob{}, errors.New("ksef config printed no env=; refusing to send")
+	}
+
+	rate, err := sendRate(inv, plnLookup(c))
+	if err != nil {
+		return sendJob{}, err
+	}
+
+	// ksef-cli writes the XML before it asks, so an XML found now is from an
+	// earlier send that did not finish
+	_, err = os.Stat(out)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return sendJob{}, err
+	}
+
+	return sendJob{inv, src, out, upo, rate, settings, err == nil}, nil
+}
+
+// printSendNotices says what the user should know before ksef asks: the
+// environment, any convert_options, the rate, and an XML left by an earlier send.
+func printSendNotices(w *report, j sendJob) {
+	if env := j.settings["env"]; env != "" && env != "prod" {
+		w.printf("%s ksef-cli is set to env=%s: this goes to the KSeF %s environment, not to the real one\n",
+			tag(w, yellow, "WARN"), env, env)
+	}
+	if opts := j.settings["convert_options"]; opts != "" {
+		w.printf("%s ksef-cli has convert_options=%s: they apply to this invoice too\n",
+			tag(w, yellow, "WARN"), opts)
+	}
+
+	if j.inv.Currency != "PLN" {
+		w.printf("%s rate %s PLN per %s, NBP table %s of %s, as in the revenue register\n",
+			tag(w, cyan, "INFO"), j.rate.Mid, j.inv.Currency, j.rate.Table, j.rate.Date)
+	}
+
+	if j.leftOver {
+		w.printf("%s %s is left from an earlier send that did not finish; ksef-cli sends the same file "+
+			"again when the invoice has not changed, and KSeF then answers with its receipt if it already holds the invoice\n",
+			tag(w, cyan, "INFO"), filepath.Base(j.out))
+	}
+}
+
+// settleSend says whether the invoice was sent, after ksef exited 0. A receipt
+// beside the XML means it was. Without one the user declined, so the XML ksef
+// prepared is removed once the user agrees, unless it existed before the send.
+// A leftover XML would count as an issued invoice once the draft is renumbered
+// or moved. Any other error from looking for the receipt is returned, and the
+// XML is kept.
+func settleSend(w *report, out, upo string, leftOver, yes bool) (sent bool, err error) {
+	_, statErr := os.Stat(upo)
+	if statErr == nil {
+		return true, nil
+	}
+
+	if !errors.Is(statErr, fs.ErrNotExist) {
+		return false, statErr
+	}
+
+	if leftOver {
+		return false, nil // the XML was there before this send, so it stays
+	}
+
+	if _, err := os.Stat(out); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	remove, err := confirmDelete("remove the prepared "+filepath.Base(out)+"?", yes)
+	if err != nil && !errors.Is(err, errNoTerminal) {
+		return false, err
+	}
+
+	if !remove {
+		w.printf("%s kept the prepared %s; ryczalt check warns about it until it is removed\n",
+			tag(w, cyan, "INFO"), filepath.Base(out))
+		return false, w.flush()
+	}
+
+	rmErr := os.Remove(out)
+	if rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+		w.printf("%s %v; delete it by hand, or it counts as an issued invoice\n", tag(w, yellow, "WARN"), rmErr)
+		return false, w.flush()
+	}
+
+	if rmErr == nil {
+		w.printf("%s not sent: removed the prepared %s; ryczalt send writes it again\n", tag(w, cyan, "INFO"), filepath.Base(out))
+		return false, w.flush()
+	}
+
+	return false, nil
+}
+
+// uploadBlockers says what stops an upload of the archive to R2: the session
+// keys left in clear text in it, one line each. The error says the archive could
+// not be checked, and then nothing is known about keys.
+func uploadBlockers(c config.Config) ([]string, error) {
+	keys, err := archive.SessionKeys(c.Archive)
+	if err != nil {
+		return nil, fmt.Errorf("the archive could not be checked for session keys: %w", err)
+	}
+
+	return keys, nil
+}
+
+// uploadAfterSend pushes the archive to R2 once an invoice is sent. It does
+// nothing without a bucket. It skips the upload with a warning when the archive
+// holds a session key in clear text or cannot be checked.
+func uploadAfterSend(c config.Config, w *report) error {
+	if c.R2.Bucket == "" {
+		return nil
+	}
+
+	blockers, err := uploadBlockers(c)
+	if err != nil {
+		blockers = []string{err.Error()}
+	}
+
+	if len(blockers) > 0 {
+		for _, b := range blockers {
+			w.println(tag(w, yellow, "WARN"), "not uploading to R2:", b)
+		}
+
+		return w.flush()
+	}
+
+	if err := syncToR2(c, syncOpts{}); err != nil {
+		return fmt.Errorf("the invoice was sent and its receipt saved; only the copy to R2 failed, "+
+			"and ryczalt sync repeats it: %w", err)
 	}
 
 	return nil
-}
-
-func cmdSync(args []string) error {
-	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
-	cfgFlag := flags.String("c", "", "config file")
-	del := flags.Bool("delete", false, "also delete from R2 what is gone from the archive")
-	dry := flags.Bool("dry-run", false, "show what would be copied")
-
-	if err := parseFlags(flags, args); err != nil {
-		return exitError{2, err}
-	}
-	if flags.NArg() > 0 {
-		return exitError{2, errors.New("usage: ryczalt sync [-c CONFIG] [--delete] [--dry-run]")}
-	}
-
-	c, err := loadConfig(*cfgFlag)
-	if err != nil {
-		return err
-	}
-	if c.r2Bucket == "" {
-		return exitError{2, errors.New("no [r2] bucket in the config; sync has nowhere to go")}
-	}
-
-	return pushToR2(c, *del, *dry)
-}
-
-var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-
-// ksefEnv reads env= from the ksef-cli config ksef will use.
-func ksefEnv(c config) string {
-	path := cmp.Or(c.ksefConfig, ksefConfigPath())
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "test" // ksef-cli's default
-	}
-
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		if k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), "="); ok && strings.TrimSpace(k) == "env" {
-			return cmp.Or(parseValue(v), "test")
-		}
-	}
-
-	return "test"
-}
-
-// preparedDraft is the draft beside the XML that send wrote for inv, when
-// inv was read from that XML and the draft is the same invoice.
-func preparedDraft(archive string, inv invoice) (invoice, bool) {
-	if filepath.Base(inv.source) != "ksef-"+unsafeName.ReplaceAllString(inv.number, "-")+".xml" {
-		return invoice{}, false
-	}
-
-	draft := filepath.Join(filepath.Dir(inv.source), "invoice.json")
-	b, err := os.ReadFile(filepath.Join(archive, draft))
-	if err != nil {
-		return invoice{}, false
-	}
-
-	d, err := readInvoify(b)
-	if err != nil || d.number != inv.number {
-		return invoice{}, false
-	}
-
-	d.source = draft
-	return d, true
 }
 
 // cmdSend sends a month's invoice to KSeF through ksef-cli: ksef convert
 // --send on the invoice.json, saving the FA(3) as ksef-NUMBER.xml and its
 // receipt (UPO) beside it. ksef asks before it sends.
 func cmdSend(args []string) error {
-	flags := flag.NewFlagSet("send", flag.ContinueOnError)
-	cfgFlag := flags.String("c", "", "config file")
+	flags, cfgFlag := commandFlags("send")
+	yes := yesFlag(flags)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: ryczalt send [-c CONFIG] [MONTH]\n"+
+		fmt.Fprintln(os.Stderr, "usage: ryczalt send [-c CONFIG] [--yes|-y] [MONTH]\n"+
 			"MONTH is the month of work; by default the one invoice not yet in KSeF.")
 	}
 
 	if err := parseFlags(flags, args); err != nil {
-		return exitError{2, err}
+		return usagef("%w", err)
 	}
 	if flags.NArg() > 1 {
 		flags.Usage()
-		return exitError{2, errors.New("too many arguments")}
+		return usagef("too many arguments")
 	}
 
 	c, err := loadConfig(*cfgFlag)
@@ -146,122 +268,25 @@ func cmdSend(args []string) error {
 		return err
 	}
 
-	invs, _, err := readArchive(c.archive, c.nip)
+	job, err := prepareSend(c, flags.Arg(0), flags.NArg() == 1)
 	if err != nil {
 		return err
 	}
 
-	// drafts from the KSeF start on that have no KSeF number yet
-	var todo []invoice
-	for _, inv := range invs {
-		if inv.ksefNumber != "" || inv.issued.Before(time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)) {
-			continue
-		}
-
-		// a send that was declined leaves the XML it prepared behind, and the
-		// archive then reads that instead of the draft. The draft still waits,
-		// and it is the draft that goes out, with whatever was changed in it since.
-		if d, ok := preparedDraft(c.archive, inv); ok {
-			inv = d
-		}
-
-		if filepath.Base(inv.source) == "invoice.json" {
-			todo = append(todo, inv)
-		}
-	}
-
-	named := flags.NArg() == 1
-	if named {
-		month, err := time.Parse("2006-01", flags.Arg(0))
-		if err != nil {
-			return exitError{2, fmt.Errorf("month %q is not like 2026-11", flags.Arg(0))}
-		}
-
-		todo = slices.DeleteFunc(todo, func(inv invoice) bool {
-			return inv.serviceEnd.Year() != month.Year() || inv.serviceEnd.Month() != month.Month()
-		})
-	}
-
-	switch {
-	case len(todo) == 0 && named:
-		return errors.New("no invoice for work in " + flags.Arg(0) + " is waiting to be sent")
-	case len(todo) == 0:
-		return errors.New("no invoice waiting to be sent (every invoice.json has a KSeF number)")
-	case len(todo) > 1:
-		var names []string
-		for _, inv := range todo {
-			names = append(names, inv.number+" ("+inv.serviceEnd.Format("2006-01")+")")
-		}
-		return exitError{2, fmt.Errorf("several invoices wait to be sent: %s; name the month of work",
-			strings.Join(names, ", "))}
-	}
-
-	inv := todo[0]
-	src := filepath.Join(c.archive, inv.source)
-	out := filepath.Join(filepath.Dir(src), "ksef-"+unsafeName.ReplaceAllString(inv.number, "-")+".xml")
-	upo := strings.TrimSuffix(out, ".xml") + ".upo.xml"
-	if _, err := os.Stat(upo); err == nil {
-		return fmt.Errorf("%s exists: %s looks sent already", upo, inv.number)
-	}
-
-	// one rate in the XML, the description and the register; ksef-cli's own
-	// default is the last business day before the issue date
-	var rate nbpRate
-	if inv.currency != "PLN" {
-		if _, rate, err = revenuePLN(inv, c.revenueBasis, cacheDir()); err != nil {
-			return err
-		}
-	}
-
 	w := newReport(os.Stderr)
-	today := todayWarsaw()
-	if env := ksefEnv(c); env != "prod" {
-		w.printf("%s ksef-cli is set to env=%s: this goes to the KSeF %s environment, not to the real one\n",
-			tag(w, yellow, "WARN"), env, env)
-	}
-
-	if !inv.issued.Equal(today) {
-		w.printf("%s issued %s, sent today: KSeF will record it as Offline", tag(w, yellow, "WARN"),
-			inv.issued.Format(time.DateOnly))
-		if next := shiftDeadline("PL", inv.issued.AddDate(0, 0, 1)); today.After(next) {
-			w.printf(", and later than the next working day (%s); consider ryczalt new --date today", next.Format(time.DateOnly))
-		}
-		w.println()
-	}
-
-	ksefArgs := []string{"convert", "--send", "--sale-date", inv.serviceEnd.Format(time.DateOnly)}
-	if inv.currency != "PLN" {
-		ksefArgs = append(ksefArgs, "--rate", rate.Mid)
-		w.printf("%s rate %s PLN per %s, NBP table %s of %s, as in the revenue register\n",
-			tag(w, cyan, "INFO"), rate.Mid, inv.currency, rate.Table, rate.Date)
-	}
-
+	printSendNotices(w, job)
 	if err := w.flush(); err != nil {
 		return err
 	}
 
-	ksefArgs = append(ksefArgs, src, out)
-	cmd := exec.Command(cmp.Or(c.ksefBin, "ksef"), ksefArgs...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if c.ksefConfig != "" {
-		cmd.Env = append(os.Environ(), "KSEF_CONFIG="+c.ksefConfig)
+	if err := runKsefSend(c, ksefSendArgs(job.inv, job.rate, job.src, job.out)); err != nil {
+		return err
 	}
 
-	if err := cmd.Run(); err != nil {
-		var notFound *exec.Error
-		if errors.As(err, &notFound) || errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s not found: install ksef-cli, or set bin= in [ksef]", cmd.Path)
-		}
-		return fmt.Errorf("ksef: %w", err)
+	sent, err := settleSend(w, job.out, job.upo, job.leftOver, *yes)
+	if !sent {
+		return err
 	}
 
-	if _, err := os.Stat(upo); err != nil {
-		return nil // not sent (declined at the prompt, or still pending): nothing to back up
-	}
-
-	if c.r2Bucket != "" {
-		return pushToR2(c, false, false)
-	}
-
-	return nil
+	return uploadAfterSend(c, w)
 }

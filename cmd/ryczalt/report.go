@@ -1,14 +1,16 @@
 package main
 
 import (
-	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/finding"
 )
 
 const (
@@ -49,6 +51,9 @@ func isTerminal(w io.Writer) bool {
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
+// shortDay is a day as "Fri 2026-11-20".
+func shortDay(t time.Time) string { return t.Weekday().String()[:3] + " " + t.Format(time.DateOnly) }
+
 // colours says whether w is a terminal that takes ANSI codes.
 // NO_COLOR and TERM=dumb switch them off.
 func colours(w io.Writer) bool {
@@ -70,10 +75,37 @@ func tag(w io.Writer, colour, word string) string {
 	return paint(w, colour, "["+strings.Repeat(" ", pad/2)+word+strings.Repeat(" ", pad-pad/2)+"]")
 }
 
-// printTable prints rows in aligned columns: the first row is the header,
-// right names the columns of numbers, and colour paints a finished cell
-// (padding first, so codes never upset the alignment). Copied from
-// ksef-cli (cmd/ksef/output.go), with several number columns.
+// withNote puts a dim note after a line, when there is one.
+func withNote(w io.Writer, line, note string) string {
+	if note == "" {
+		return line
+	}
+
+	return line + "  " + paint(w, dim, note)
+}
+
+// printRow writes one figure on a line: label, value, note. The label is padded to width,
+// and the value to 13 before it is coloured, so the numbers end in one column. A label
+// that starts with "- ", "= " or "+ " is indented, inside the width.
+func printRow(w *report, width int, label, value, note string, loud bool) {
+	v := fmt.Sprintf("%13s", value)
+	if loud {
+		v = paint(w, bold, v)
+	}
+
+	indent := ""
+	if strings.HasPrefix(label, "- ") || strings.HasPrefix(label, "= ") || strings.HasPrefix(label, "+ ") {
+		indent = "  "
+	}
+
+	line := "  " + indent + paint(w, cyan, fmt.Sprintf("%-*s", width-len(indent), label)) + v
+
+	w.println(withNote(w, line, note))
+}
+
+// printTable prints rows in aligned columns, as many as the first row has.
+// right marks the columns of numbers, which are right-aligned. colour paints a cell after
+// it is padded, so the codes do not upset the alignment.
 func printTable(w *report, rows [][]string, right []bool, colour func(row, col int) string) {
 	widths := make([]int, len(rows[0]))
 	for _, row := range rows {
@@ -103,33 +135,39 @@ func printTable(w *report, rows [][]string, right []bool, colour func(row, col i
 	}
 }
 
-// parseFlags is flags.Parse that also takes flags after the arguments,
-// as in "ryczalt paid 2026-10 --on 2026-11-18"; "--" ends the flags.
-func parseFlags(flags *flag.FlagSet, args []string) error {
-	// flag errors are printed once, by main; help goes to stderr
-	flags.SetOutput(io.Discard)
-
-	var positional []string
-	for {
-		if err := flags.Parse(args); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				flags.SetOutput(os.Stderr)
-				flags.Usage()
-			}
-			return err
+// printFindings writes the findings whose level is in levels, one tag per group with its
+// texts below. A group is tagged WARN when any of its findings is not Info, else INFO.
+// It returns whether any group got WARN.
+func printFindings(w *report, fs []finding.Finding, levels ...finding.Level) (warned bool) {
+	var groups []string
+	byGroup := map[string][]finding.Finding{}
+	for _, f := range fs {
+		if !slices.Contains(levels, f.Level) {
+			continue
 		}
 
-		args = flags.Args()
-		if len(args) == 0 {
-			break
+		if _, ok := byGroup[f.Group]; !ok {
+			groups = append(groups, f.Group)
 		}
-		if args[0] == "--" {
-			positional = append(positional, args[1:]...)
-			break
-		}
-
-		positional, args = append(positional, args[0]), args[1:]
+		byGroup[f.Group] = append(byGroup[f.Group], f)
 	}
 
-	return flags.Parse(append([]string{"--"}, positional...))
+	for _, g := range groups {
+		warn := slices.ContainsFunc(
+			byGroup[g],
+			func(f finding.Finding) bool { return f.Level != finding.Info },
+		)
+
+		t := tag(w, cyan, "INFO")
+		if warn {
+			t, warned = tag(w, yellow, "WARN"), true
+		}
+
+		w.println(t, g)
+		for _, f := range byGroup[g] {
+			w.println("        ", f.Text)
+		}
+	}
+
+	return warned
 }

@@ -1,15 +1,13 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
-	"errors"
-	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/config"
 )
 
 // confTemplate is what init writes; ryczalt.conf.example is the same text
@@ -48,8 +46,8 @@ business_start=
 # When revenue arises; ask your accountant, the tool does not decide:
 #   period_end  last day of the settlement period agreed in the contract
 #               (art. 14 ust. 1e ustawy o PIT), e.g. a monthly retainer
-#   service     the day the service is done, unless the invoice or the
-#               payment comes earlier (art. 14 ust. 1c)
+#   service     the day the service is done, unless the invoice is issued
+#               earlier (art. 14 ust. 1c); payments are not recorded
 revenue_basis=
 
 [zus]
@@ -74,7 +72,7 @@ payment_days=7
 # Add the days only the client's town keeps, e.g. DE-BY +08-15 for Munich.
 calendar=
 
-[ksef]   # how ryczalt send reaches ksef-cli; both optional
+[ksef]   # how ryczalt send and check reach ksef-cli; both optional
 # bin=ksef                      # the ksef-cli binary, default: ksef on PATH
 # config=~/.config/ksef.conf    # passed as KSEF_CONFIG, default: ksef-cli's own
 
@@ -91,41 +89,16 @@ calendar=
 # email=                        # optional
 `
 
-// ksefConfigPath is where ksef-cli keeps its config: $KSEF_CONFIG, else
-// $XDG_CONFIG_HOME/ksef.conf (default ~/.config/ksef.conf).
-func ksefConfigPath() string {
-	if p := os.Getenv("KSEF_CONFIG"); p != "" {
-		return p
-	}
-	return xdgPath("XDG_CONFIG_HOME", ".config", "ksef.conf")
-}
-
-// nipFromKsef reads nip= from ksef-cli's config, if it has a valid one.
-func nipFromKsef(path string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), "=")
-		if ok && strings.TrimSpace(k) == "nip" && validNIP(parseValue(v)) {
-			return parseValue(v)
-		}
-	}
-
-	return ""
-}
+const initUsage = "usage: ryczalt init [-c CONFIG] [ARCHIVE]"
 
 // cmdInit writes a starter config and never overwrites an existing one.
-// The NIP comes from ksef-cli's config when there is one.
+// The NIP comes from ksef-cli when it is installed and has one.
 func cmdInit(args []string) error {
-	flags := flag.NewFlagSet("init", flag.ContinueOnError)
-	cfgFlag := flags.String("c", "", "where to write the config")
+	flags, cfgFlag := commandFlags("init")
+	flags.Usage = func() { fmt.Fprintln(os.Stderr, initUsage) }
 
 	if err := parseFlags(flags, args); err != nil {
-		return exitError{2, err}
+		return usagef("%w", err)
 	}
 
 	archive := "~/invoices"
@@ -134,44 +107,94 @@ func cmdInit(args []string) error {
 	case 1:
 		archive = flags.Arg(0)
 	default:
-		return exitError{2, errors.New("usage: ryczalt init [-c CONFIG] [ARCHIVE]")}
+		return usagef("%s", initUsage)
 	}
 
-	if !filepath.IsAbs(expandHome(archive)) {
-		return exitError{
-			2,
-			fmt.Errorf("archive %q must be an absolute path or start with ~/", archive),
-		}
+	if strings.ContainsFunc(archive, unicode.IsControl) {
+		return usagef("archive %q has a control character in it; give a plain path", archive)
 	}
 
-	ksef := ksefConfigPath()
-	nip := nipFromKsef(ksef)
-	path := configPath(*cfgFlag)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	full, err := config.ExpandHome(archive)
+	if err != nil {
+		return usagef("archive %q cannot be expanded: the home directory is unknown; give the full path", archive)
 	}
 
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s already exists, leaving it alone", path)
+	if !filepath.IsAbs(full) {
+		return usagef("archive %q must be an absolute path or start with ~/", archive)
 	}
+
+	path, err := configPath(*cfgFlag)
 	if err != nil {
 		return err
 	}
 
+	// ksef-cli is not started for a config that is refused anyway
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%s already exists, leaving it alone", path)
+	}
+
+	nip, nipFrom := findNIP()
+
+	text, err := confText(archive, nip)
+	if err != nil {
+		return err
+	}
+
+	// the file is created last, so an init that stops earlier leaves nothing
+	// that blocks the next one
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+
+	err = createNew(path, 0o600, func(f *os.File) error {
+		_, err := f.WriteString(text)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	return printInit(path, nip, nipFrom)
+}
+
+// findNIP is the NIP that ksef-cli has, and where it has it from; both are
+// empty when ksef-cli is not installed or has no valid one.
+func findNIP() (nip, from string) {
+	settings := ksefSettings(config.Config{})
+	nip = settings["nip"]
+	if !config.ValidNIP(nip) {
+		return "", ""
+	}
+
+	return nip, settings["config"]
+}
+
+// confText is the starter config for archive and nip. The config reader has
+// no escapes, so a path with both kinds of quote cannot be written, nor one
+// with a control character (cmdInit refuses it earlier).
+func confText(archive, nip string) (string, error) {
 	if strings.ContainsAny(archive, " \t#\"'") {
-		archive = "'" + archive + "'" // the value is read the way the shell would
+		q := "'"
+		if strings.Contains(archive, q) {
+			q = "\""
+		}
+
+		if strings.Contains(archive, q) {
+			return "", usagef(
+				"archive %q has both ' and \" in it; the config cannot hold that, so rename the folder",
+				archive,
+			)
+		}
+
+		archive = q + archive + q // the value is read the way the shell would
 	}
 
-	if _, err := fmt.Fprintf(f, confTemplate, archive, nip); err != nil {
-		_ = f.Close() // the write error is the one to report
-		return err
-	}
+	return fmt.Sprintf(confTemplate, archive, nip), nil
+}
 
-	if err := f.Close(); err != nil {
-		return err
-	}
-
+// printInit says what init wrote and what is left to fill in; nipFrom is
+// where the NIP came from, "" when there is none.
+func printInit(path, nip, nipFrom string) error {
 	out := newReport(os.Stdout)
 	out.printf("%s wrote %s\n", tag(out, green, "OK"), path)
 
@@ -180,9 +203,12 @@ func cmdInit(args []string) error {
 		"zus.ulga_until and zus.preferential_until, if you had them",
 	}
 
-	if nip != "" {
-		out.printf("%s nip taken from ksef-cli's %s\n", tag(out, cyan, "INFO"), ksef)
-	} else {
+	switch {
+	case nip != "" && nipFrom != "":
+		out.printf("%s nip taken from ksef-cli's %s\n", tag(out, cyan, "INFO"), nipFrom)
+	case nip != "":
+		out.printf("%s nip taken from ksef-cli\n", tag(out, cyan, "INFO"))
+	default:
 		todo = append([]string{"tax.nip"}, todo...)
 	}
 

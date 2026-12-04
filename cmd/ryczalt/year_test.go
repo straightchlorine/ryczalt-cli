@@ -1,9 +1,19 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/archive"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/archivetest"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/calendar"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/config"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/finding"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/money"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/payments"
+	"codeberg.org/piotrkrzysztof/ryczalt-cli/internal/tax"
 )
 
 // A whole 2026 at 13 332.00 PLN a month (3333 EUR at 4.0000), preferential
@@ -16,42 +26,32 @@ import (
 //   - advances: all twelve, 19 198 (12% of the whole year's revenue, month by month)
 //   - refund 19 198 - 18 127 = 1 071
 //   - health: 159 984.00 - 5 017.98 = 154 966.02, bracket 60k-300k:
-//     9% of 12 x 9 228.64 = 9 966.93 against 8 638.04 due monthly, top-up 1 328.89
-func TestSettleYear(t *testing.T) {
+//     9% of 12 x 9 228.64 = 9 966.93 against 8 638.04 billed month by month, top-up 1 328.89
+func TestPrintYearOfCompleteYear(t *testing.T) {
 	fakeNBPFlat(t)
 	oldClock := clock
-	clock = func() time.Time { return time.Date(2027, 3, 1, 12, 0, 0, 0, warsaw) }
+	clock = func() time.Time { return time.Date(2027, 3, 1, 12, 0, 0, 0, calendar.Warsaw) }
 	t.Cleanup(func() { clock = oldClock })
 
-	var invs []invoice
-	for m := 1; m <= 12; m++ {
-		start := time.Date(2026, time.Month(m), 1, 0, 0, 0, 0, time.UTC)
-		invs = append(invs, invoice{number: start.Format("INV-2006-01"), issued: start.AddDate(0, 1, 0),
-			serviceEnd: start.AddDate(0, 1, -1), currency: "EUR", total: ratOf(333300)})
-	}
+	invs := eurInvoices(1, 12)
 
-	c := config{rate: "12", revenueBasis: "period_end", businessStart: day(t, "2026-01-01"),
-		preferentialUntil: day(t, "2027-12-01"), chorobowa: true}
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true}
 	today := day(t, "2027-03-01")
 
-	months, notes := buildYear(c, invs, nil, 2026, today, t.TempDir())
+	months, notes := tax.BuildYear(c, invs, nil, 2026, today, testPLN(t, c))
 	if len(notes) > 0 {
 		t.Fatal(notes)
 	}
 
-	var pays []payment
-	for _, m := range months {
-		for kind, g := range map[string]int64{"social": m.social.grosze, "health": m.health.grosze, "ryczalt": m.ryczalt.grosze} {
-			pays = append(pays, payment{id: m.start.Format("2006-01") + kind, paidOn: m.due, period: m.start, kind: kind, grosze: g})
-		}
-	}
+	pays := payInFull(months)
 
-	months, _ = buildYear(c, invs, pays, 2026, today, t.TempDir()) // now with the payments
-	s := settleYear(c, months, pays, 2026, today)
+	months, _ = tax.BuildYear(c, invs, pays, 2026, today, testPLN(t, c)) // built a second time, with the payments
+	s := tax.SettleYear(c, months, pays, 2026, today)
 
-	got := map[string]int64{"revenue": s.revenue.grosze, "social": s.socialPaid, "health": s.healthPaid,
-		"base": s.base, "tax": s.tax, "advances": s.advances, "result": s.result,
-		"year health": s.healthYear.grosze, "monthly health": s.healthMonthly, "settle": s.healthSettle}
+	got := map[string]int64{"revenue": s.Revenue.Grosze, "social": s.SocialPaid, "health": s.HealthPaid,
+		"base": s.Base, "tax": s.Tax, "advances": s.Advances, "result": s.Result,
+		"year health": s.HealthYear.Grosze, "monthly health": s.HealthMonthly, "settle": s.HealthSettle}
 	want := map[string]int64{"revenue": 15998400, "social": 501798, "health": 780746,
 		"base": 15106200, "tax": 1812700, "advances": 1919800, "result": -107100,
 		"year health": 996693, "monthly health": 863804, "settle": 132889}
@@ -62,18 +62,18 @@ func TestSettleYear(t *testing.T) {
 		}
 	}
 
-	if !s.complete || s.months != 12 || s.bracket != 1 {
-		t.Errorf("complete=%v months=%d bracket=%d", s.complete, s.months, s.bracket)
+	if !s.Complete || s.Months != 12 || s.Bracket != 1 {
+		t.Errorf("complete=%v months=%d bracket=%d", s.Complete, s.Months, s.Bracket)
 	}
 
 	w := newReport(nil)
-	printYear(w, c, s, months, pays, today)
+	printYear(w, tax.ViewYear(c, s, months, pays, today))
 	out := w.b.String()
 	if strings.Contains(out, "~") || strings.Contains(out, "estimate") {
 		t.Errorf("a complete year shows no estimate:\n%s", out)
 	}
 
-	for _, want := range []string{
+	lines := []string{
 		"  invoiced                  Jan-Dec      12 of 12 months",
 		"  ZUS paid                  Jan-Dec      12 of 12 months",
 		"    - social ZUS paid           -5 017.98  for Jan-Nov, paid in 2026",
@@ -82,110 +82,392 @@ func TestSettleYear(t *testing.T) {
 		"    - billed month by month     -8 638.04  Jan-Apr 498.35, May-Dec 830.58",
 		"    = to pay by 20 May           1 328.89  Jan-Apr billed at 498.35 instead of 830.58",
 		"PIT-28 for 2026  filed 2027-02-15 to 2027-04-30",
-	} {
+	}
+
+	for _, want := range lines {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
 }
 
-// Deductions larger than revenue: the rest is lost, the base is zero.
-func TestSettleYearDeductionsCapped(t *testing.T) {
-	c := config{rate: "12"}
-	months := []month{{start: day(t, "2026-01-01"), revenue: amount{10000, official}, invoiced: true}}
-	pays := []payment{{paidOn: day(t, "2026-01-20"), period: day(t, "2025-12-01"), kind: "social", grosze: 50000}}
-	if s := settleYear(c, months, pays, 2026, day(t, "2027-03-01")); s.deductions != 10000 || s.base != 0 || s.tax != 0 {
-		t.Errorf("deductions %d base %d tax %d", s.deductions, s.base, s.tax)
-	}
-}
-
-func TestMonthRanges(t *testing.T) {
-	m := func(s string) time.Time { return day(t, s+"-01") }
-	for want, ms := range map[string][]time.Time{
-		"Jan-Oct":           {m("2026-01"), m("2026-02"), m("2026-03"), m("2026-04"), m("2026-05"), m("2026-06"), m("2026-07"), m("2026-08"), m("2026-09"), m("2026-10")},
-		"Jan-Mar, May":      {m("2026-01"), m("2026-02"), m("2026-03"), m("2026-05")},
-		"Dec 2025-Oct 2026": {m("2025-12"), m("2026-01"), m("2026-02"), m("2026-03"), m("2026-04"), m("2026-05"), m("2026-06"), m("2026-07"), m("2026-08"), m("2026-09"), m("2026-10")},
-		"Dec 2025, Feb":     {m("2025-12"), m("2026-02")},
-		"none":              nil,
-	} {
-		if got := monthRanges(ms, 2026); got != want {
-			t.Errorf("got %q, want %q", got, want)
-		}
-	}
-}
-
-// Ten months in, every one paid: the estimate assumes the last two go
-// like October and are paid in full on their deadlines.
-func TestYearEstimate(t *testing.T) {
+// invoicedYearArchive is an archive of 2026 with every month invoiced, and the
+// config for it; the clock is 31 December 2026.
+func invoicedYearArchive(t *testing.T) string {
+	t.Helper()
 	fakeNBPFlat(t)
 	oldClock := clock
-	clock = func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, warsaw) }
+	clock = func() time.Time { return time.Date(2026, 12, 31, 12, 0, 0, 0, calendar.Warsaw) }
 	t.Cleanup(func() { clock = oldClock })
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
-	var invs []invoice
-	for m := 1; m <= 10; m++ {
+	files := map[string]string{}
+	for m := 1; m <= 12; m++ {
 		start := time.Date(2026, time.Month(m), 1, 0, 0, 0, 0, time.UTC)
-		invs = append(invs, invoice{number: start.Format("INV-2006-01"), issued: start.AddDate(0, 1, 0),
-			serviceEnd: start.AddDate(0, 1, -1), currency: "EUR", total: ratOf(333300)})
+		issued := start.AddDate(0, 1, 0)
+		files[issued.Format("2006-01")+"/INV-"+start.Format("01")+".xml"] = archivetest.FA("INV-"+start.Format("01"),
+			issued.Format(time.DateOnly), start.AddDate(0, 1, -1).Format(time.DateOnly))
 	}
 
-	c := config{rate: "12", revenueBasis: "period_end", businessStart: day(t, "2026-01-01"),
-		preferentialUntil: day(t, "2027-12-01"), chorobowa: true}
-	months, _ := buildYear(c, invs, nil, 2026, day(t, "2026-11-25"), t.TempDir())
+	return writeConfig(t, archivetest.WriteTree(t, files),
+		"business_start=2025-06", "business_start=2026-01", "ulga_until=2025-12", "ulga_until=")
+}
 
-	var pays []payment
-	for _, m := range months[:10] {
-		for kind, g := range map[string]int64{"social": m.social.grosze, "health": m.health.grosze, "ryczalt": m.ryczalt.grosze} {
-			pays = append(pays, payment{paidOn: m.due, period: m.start, kind: kind, grosze: g})
+// rowOf is the line of out that starts with label once its indent is gone.
+func rowOf(t *testing.T, out, label string) string {
+	t.Helper()
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), label) {
+			return l
 		}
 	}
 
-	ext, extPays, ok := fullYear(c, months, pays, 2026)
-	if !ok || len(ext) != 12 {
-		t.Fatalf("got %d months", len(ext))
+	t.Fatalf("no row %q in:\n%s", label, out)
+	return ""
+}
+
+// March's NBP rate cannot be had: its revenue is unknown, so nothing that
+// depends on the revenue may print a number, and no estimate is made from it.
+func TestYearWithoutRateIsNA(t *testing.T) {
+	fakeNBPDownFor(t, "2026-03-30") // March's revenue date is 31 March: the table of the 30th
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true}
+
+	cases := map[string]struct {
+		invs  []archive.Invoice
+		today string
+	}{
+		"complete year":  {eurInvoices(1, 12), "2027-03-01"},
+		"year under way": {eurInvoices(1, 10), "2026-11-25"},
 	}
 
-	// the same whole year as TestSettleYear, so the same results
-	est := settleYear(c, ext, extPays, 2026, day(t, "2026-12-31"))
-	if est.result != -107100 || est.healthSettle != 132889 || est.months != 12 {
-		t.Errorf("estimate: result %d, health %d, months %d", est.result, est.healthSettle, est.months)
+	for name, c2 := range cases {
+		today := day(t, c2.today)
+		oldClock := clock
+		clock = func() time.Time { return today.Add(12 * time.Hour) }
+		t.Cleanup(func() { clock = oldClock })
+
+		months, _ := tax.BuildYear(c, c2.invs, nil, 2026, today, testPLN(t, c))
+		s := tax.SettleYear(c, months, nil, 2026, today)
+
+		if s.Revenue.Status != money.Unknown || strings.Join(s.Unrated, ",") != "INV-2026-03" {
+			t.Fatalf("%s: revenue %v, unrated %v", name, s.Revenue.Status, s.Unrated)
+		}
+
+		w := newReport(nil)
+		printYear(w, tax.ViewYear(c, s, months, nil, today))
+		out := w.b.String()
+
+		labels := []string{"revenue", "= taxable base", "ryczalt 12%", "= to pay or refund",
+			"= yearly base", "due for the year", "- billed month by month", "= difference"}
+
+		for _, label := range labels {
+			if row := rowOf(t, out, label); !strings.Contains(row, "n/a") {
+				t.Errorf("%s: %q must be n/a: %q", name, label, row)
+			}
+		}
+
+		if strings.Contains(out, "~") || strings.Contains(out, "year-end estimate  ") || strings.Contains(out, "Estimated") {
+			t.Errorf("%s: no estimate from an unknown revenue:\n%s", name, out)
+		}
+
+		found := tax.SheetFindings(c, s, nil)
+		if len(found) == 0 || found[0].Level != finding.Warn || !strings.Contains(found[0].Text, "INV-2026-03") {
+			t.Errorf("%s: want a warning naming the invoice, got %v", name, found)
+		}
 	}
 }
 
-func TestHealthCliff(t *testing.T) {
+func TestUnratedInvoiceStopsTheYearEndCommands(t *testing.T) {
+	cfg := unratedArchive(t)
+
+	// forms: no firm figures, an error that names the invoice
+	out, err := run(t, cmdForms, "-c", cfg, "--today", "2027-03-01", "2026")
+	if err == nil || errors.Is(err, errFailed) || !strings.Contains(err.Error(), "INV-03") ||
+		!strings.Contains(err.Error(), "leave their revenue out") || strings.Contains(out, "P_30") {
+		t.Errorf("forms: got %v\n%s", err, out)
+	}
+
+	// year: figures that depend on the revenue are n/a, with a warning
+	out, err = run(t, cmdYear, "-c", cfg, "--today", "2027-03-01", "2026")
+	if err != nil || !strings.Contains(rowOf(t, out, "= taxable base"), "n/a") ||
+		!strings.Contains(rowOf(t, out, "ryczalt 12%"), "n/a") || !strings.Contains(out, "[ WARN ] rates") ||
+		!strings.Contains(out, "no NBP rate yet for INV-03") {
+		t.Errorf("year: %v\n%s", err, out)
+	}
+
+	// ewid --csv and --jpk write nothing; the plain table keeps what it has
+	flags := []string{"--csv", "--jpk"}
+
+	for _, flag := range flags {
+		out, err = run(t, cmdEwid, "-c", cfg, flag, "2026")
+		if err == nil || errors.Is(err, errFailed) || !strings.Contains(err.Error(), "INV-03") || out != "" {
+			t.Errorf("ewid %s: got %v, output %q", flag, err, out)
+		}
+	}
+
+	out, err = run(t, cmdEwid, "-c", cfg, "2026")
+	if !errors.Is(err, errFailed) || !strings.Contains(out, "INV-01") || !strings.Contains(out, "INV-03: ") {
+		t.Errorf("ewid table: got %v\n%s", err, out)
+	}
+}
+
+// With 15 February on a Sunday the filing window still opens on the 15th.
+func TestYearPITWindowStartsOnThe15th(t *testing.T) {
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2025-06-01"),
+		PreferentialUntil: day(t, "2027-12-01")}
+	today := day(t, "2026-03-01")
+	months, _ := tax.BuildYear(c, nil, nil, 2025, today, testPLN(t, c))
+
+	w := newReport(nil)
+	printYear(w, tax.ViewYear(c, tax.SettleYear(c, months, nil, 2025, today), months, nil, today))
+	if want := "PIT-28 for 2025  filed 2026-02-15 to 2026-04-30"; !strings.Contains(w.b.String(), want) {
+		t.Errorf("want %q in:\n%s", want, w.b.String())
+	}
+}
+
+// A month past its invoice deadline without an invoice counts as without
+// revenue and is not assumed. The footnotes of year and forms list only the
+// assumed months, and year does not wait for June's invoice.
+func TestYearAndFormsAssumeOnlyEstimatedMonths(t *testing.T) {
+	cfg := gappedArchive(t)
+
+	out, err := run(t, cmdYear, "-c", cfg, "--today", "2026-11-25", "2026")
+	if err != nil || !strings.Contains(out, "* Nov-Dec assumed like Oct; final once the year is invoiced") {
+		t.Errorf("year footnote: %v\n%s", err, out)
+	}
+
+	if next := rowOf(t, out, "next"); strings.Contains(next, "Jun") {
+		t.Errorf("year waits for June's invoice: %q", next)
+	}
+
+	out, err = run(t, cmdForms, "-c", cfg, "--today", "2026-11-25", "2026")
+	if err != nil || !strings.Contains(out, "* Nov-Dec assumed like Oct; run it again once the year is invoiced") {
+		t.Errorf("forms footnote: %v\n%s", err, out)
+	}
+}
+
+// A year without a health-wage figure shows n/a for what was billed month by
+// month, as for everything else that depends on the figure.
+func TestYearBilledMonthByMonthWithoutWageFigure(t *testing.T) {
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2025-06-01"),
+		PreferentialUntil: day(t, "2027-12-01")}
+	today := day(t, "2026-03-01")
+	months, _ := tax.BuildYear(c, nil, nil, 2025, today, testPLN(t, c))
+
+	w := newReport(nil)
+	printYear(w, tax.ViewYear(c, tax.SettleYear(c, months, nil, 2025, today), months, nil, today))
+
+	if row := rowOf(t, w.b.String(), "- billed month by month"); strings.Contains(row, "0.00") || !strings.Contains(row, "n/a") {
+		t.Errorf("want n/a: %q", row)
+	}
+}
+
+// "next" does not wait for the invoice of a month whose deadline has passed:
+// June has none, and it counts as a month without revenue.
+func TestYearNextSkipsAMissedMonth(t *testing.T) {
+	fakeNBPFlat(t)
+
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true}
+	today := day(t, "2026-11-25")
+	invs := append(eurInvoices(1, 5), eurInvoices(7, 10)...)
+
+	months, _ := tax.BuildYear(c, invs, nil, 2026, today, testPLN(t, c))
+
+	pays := payInFull(months)
+
+	months, _ = tax.BuildYear(c, invs, pays, 2026, today, testPLN(t, c))
+
+	w := newReport(nil)
+	printYear(w, tax.ViewYear(c, tax.SettleYear(c, months, pays, 2026, today), months, pays, today))
+
+	if next := rowOf(t, w.b.String(), "next"); !strings.Contains(next, "Nov") || strings.Contains(next, "Jun") {
+		t.Errorf("want November next: %q", next)
+	}
+}
+
+// June's ZUS may still be owed; its invoice is not waited for.
+func TestYearNextOwedZUSOfAMissedMonth(t *testing.T) {
+	fakeNBPFlat(t)
+
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true}
+	today := day(t, "2026-11-25")
+	invs := append(eurInvoices(1, 5), eurInvoices(7, 10)...)
+
+	months, _ := tax.BuildYear(c, invs, nil, 2026, today, testPLN(t, c))
+
+	pays := payInFull(months, time.June)
+
+	months, _ = tax.BuildYear(c, invs, pays, 2026, today, testPLN(t, c))
+
+	w := newReport(nil)
+	printYear(w, tax.ViewYear(c, tax.SettleYear(c, months, pays, 2026, today), months, pays, today))
+
+	if next := rowOf(t, w.b.String(), "next"); !strings.Contains(next, "Jun") || strings.Contains(next, "once invoiced") {
+		t.Errorf("want June's ZUS and no wait for an invoice: %q", next)
+	}
+}
+
+// Suspended from February: nothing is due for it, nothing is expected, and
+// the year's health settlement counts January only.
+func TestSuspendedMonthsOweNothing(t *testing.T) {
 	fakeNBPFlat(t)
 	oldClock := clock
-	clock = func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, warsaw) }
+	clock = func() time.Time { return time.Date(2026, 5, 25, 12, 0, 0, 0, calendar.Warsaw) }
 	t.Cleanup(func() { clock = oldClock })
 
-	c := config{rate: "12", revenueBasis: "period_end", businessStart: day(t, "2026-01-01"),
-		preferentialUntil: day(t, "2027-12-01"), chorobowa: true}
-	today := day(t, "2026-11-25")
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true, SuspendedFrom: day(t, "2026-02-01")}
+	jan := archive.Invoice{Number: "INV-01", Issued: day(t, "2026-02-02"), ServiceEnd: day(t, "2026-01-31"),
+		Currency: "EUR", Total: money.Rat(333300)}
 
-	cliff := func(eurCents int64) (finding, bool) {
-		var invs []invoice
-		for m := 1; m <= 10; m++ {
-			start := time.Date(2026, time.Month(m), 1, 0, 0, 0, 0, time.UTC)
-			invs = append(invs, invoice{number: start.Format("INV-2006-01"), issued: start.AddDate(0, 1, 0),
-				serviceEnd: start.AddDate(0, 1, -1), currency: "EUR", total: ratOf(eurCents)})
+	today := day(t, "2026-05-25")
+	months, notes := tax.BuildYear(c, []archive.Invoice{jan}, nil, 2026, today, testPLN(t, c))
+	if len(notes) > 0 {
+		t.Fatal(notes)
+	}
+
+	for _, m := range months[1:] {
+		if !m.Suspended || m.ZUSDue().Grosze != 0 || m.ZUSOpen() || m.RyczOwed() {
+			t.Errorf("%s: want suspended with nothing due, got %+v", m.Start.Format("2006-01"), m)
 		}
 
-		months, _ := buildYear(c, invs, nil, 2026, today, t.TempDir())
-		return healthCliff(c, months, nil, 2026, today)
+		if text, level := tax.MonthState(m, today); text != "suspended" || level != tax.SevNone {
+			t.Errorf("%s: state %q %v", m.Start.Format("2006-01"), text, level)
+		}
 	}
 
-	// 3333 EUR a month: ~155k for the year, far from both lines
-	if f, ok := cliff(333300); ok {
-		t.Errorf("no warning expected, got %q", f.text)
+	s := tax.SettleYear(c, months, nil, 2026, today)
+	if s.Months != 1 || s.HealthMonthly != months[0].Health.Grosze {
+		t.Errorf("health settlement counts %d months", s.Months)
 	}
 
-	// 6175 EUR a month (24 700 PLN): ~291k for the year, a month short of 300k
-	if f, ok := cliff(617500); !ok || !strings.Contains(f.text, "below the 300k line") {
-		t.Errorf("want a warning below 300k, got %q %v", f.text, ok)
+	// a suspension that ends: April is its last month, so the business runs again from May
+	c.SuspendedUntil = day(t, "2026-04-01")
+	months, _ = tax.BuildYear(c, []archive.Invoice{jan}, nil, 2026, today, testPLN(t, c))
+	if months[4].Suspended || months[4].ZUSDue().Grosze == 0 {
+		t.Errorf("May is not suspended any more: %+v", months[4])
 	}
 
-	// 6400 EUR a month (25 600 PLN): ~302k, just over
-	if f, ok := cliff(640000); !ok || !strings.Contains(f.text, "only") || !strings.Contains(f.text, "above the 300k line") {
-		t.Errorf("want a warning just above 300k, got %q %v", f.text, ok)
+	// suspended all year: no settlement at all
+	c = config.Config{Rate: "12", BusinessStart: day(t, "2025-06-01"), SuspendedFrom: day(t, "2026-01-01")}
+	months, _ = tax.BuildYear(c, nil, nil, 2026, today, testPLN(t, c))
+
+	w := newReport(nil)
+	printYear(w, tax.ViewYear(c, tax.SettleYear(c, months, nil, 2026, today), months, nil, today))
+	if !strings.Contains(w.b.String(), "no insured month in the year: no settlement") {
+		t.Errorf("whole year suspended:\n%s", w.b.String())
+	}
+}
+
+// The year-end estimate runs its assumed months through the same cumulative
+// step as the real ones. The figures are those of gappedArchive on 25 November,
+// worked out in TestFormsEstimateFigures: ryczalt 17 598 against a tax of
+// 16 528 is an overpayment of 1 070.
+func TestYearEstimateFigures(t *testing.T) {
+	cfg := gappedArchive(t)
+
+	out, err := run(t, cmdYear, "-c", cfg, "--today", "2026-11-25", "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := map[string]string{
+		"year-end estimate":  "~1 070.00  refund if the rest goes like Oct",
+		"= to pay by 20 May": "~1 328.89",
+		"= yearly base":      "~141 634.00",
+	}
+
+	for label, want := range cases {
+		if row := rowOf(t, out, label); !strings.Contains(row, want) {
+			t.Errorf("%s: %q lacks %q", label, row, want)
+		}
+	}
+}
+
+// With every month invoiced the footnote says no month is assumed.
+func TestYearNoMonthAssumed(t *testing.T) {
+	cfg := invoicedYearArchive(t)
+
+	out, err := run(t, cmdYear, "-c", cfg, "--today", "2026-12-31", "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "* no month assumed, the year is not over yet; final once the year is invoiced"
+	if !strings.Contains(out, want) || strings.Contains(out, "none assumed") {
+		t.Errorf("want %q:\n%s", want, out)
+	}
+}
+
+// A result of exactly zero is nothing to pay, not a refund.
+func TestYearResultLabelsZeroAsToPay(t *testing.T) {
+	v := tax.YearView{Sheet: tax.YearSheet{Revenue: money.Amount{Status: money.Official}}}
+
+	cases := map[int64][2]string{
+		1050:  {"= to pay", "10.50"},
+		0:     {"= to pay", "0.00"},
+		-2000: {"= refund", "20.00"},
+	}
+
+	for result, want := range cases {
+		if label, value := yearResult(v, "= ", result); label != want[0] || value != want[1] {
+			t.Errorf("result %d: got %q %q, want %q %q", result, label, value, want[0], want[1])
+		}
+	}
+}
+
+// The year view shows the half of the health paid that the tax is computed
+// from: it is capped at the revenue, 100.00 here against half of 7 807.45.
+func TestYearShowsTheHealthHalfDeducted(t *testing.T) {
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01")}
+	today := day(t, "2027-03-01")
+	months := []tax.Month{{Start: day(t, "2026-01-01"), Revenue: money.Amount{Grosze: 10000, Status: money.Official}, Invoiced: true}}
+	pays := []payments.Payment{{PaidOn: day(t, "2026-05-20"), Period: day(t, "2026-04-01"), Kind: "health", Grosze: 780745}}
+
+	w := newReport(nil)
+	printYear(w, tax.ViewYear(c, tax.SettleYear(c, months, pays, 2026, today), months, pays, today))
+
+	row := rowOf(t, w.b.String(), "- 50% of health ZUS paid")
+	if !strings.Contains(row, "-100.00") || !strings.Contains(row, "half of 7 807.45") {
+		t.Errorf("want the capped half: %q", row)
+	}
+}
+
+// A year before the business started is not reported as a year not over.
+func TestYearBeforeTheBusinessStarted(t *testing.T) {
+	cfg := invoicedYearArchive(t) // business_start=2026-01
+
+	out, err := run(t, cmdYear, "-c", cfg, "--today", "2026-12-31", "2024")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out, "| no business in 2024: it started 2026-01\n") || strings.Contains(out, "year not over") {
+		t.Errorf("want the banner to say the business had not started:\n%s", out)
+	}
+}
+
+// A deduction of nothing is shown as 0.00, not as -0.00.
+func TestYearZeroDeductionHasNoMinus(t *testing.T) {
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01")}
+	today := day(t, "2027-03-01")
+	months := []tax.Month{{Start: day(t, "2026-01-01"), Revenue: money.Amount{Grosze: 10000, Status: money.Official}, Invoiced: true}}
+
+	w := newReport(nil)
+	printYear(w, tax.ViewYear(c, tax.SettleYear(c, months, nil, 2026, today), months, nil, today))
+
+	// no payment is recorded, so each of these deducts nothing
+	labels := []string{"- social ZUS paid", "- 50% of health ZUS paid", "- ryczalt already paid"}
+
+	for _, label := range labels {
+		row := rowOf(t, w.b.String(), label)
+		if !strings.Contains(row, "0.00") || strings.Contains(row, "-0.00") {
+			t.Errorf("%s: want 0.00 without a minus: %q", label, row)
+		}
 	}
 }
