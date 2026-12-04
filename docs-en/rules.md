@@ -59,6 +59,8 @@ Ryczałt is worked out from 1 January (art. 21 of the ryczałt act). For a month
 
 An example from `status`: January 16 852.40, ryczałt 2 022 (12% of 16 852). February cumulative 33 745.60, 12% of 33 746 is 4 049.52, which is 4 050. The advance for February is 4 050 less 2 022, which is 2 028.
 
+The program computes it from 1 January: the rate times the rounded revenue so far, less what the earlier months came to. Art. 21 ust. 1 of the ryczałt act says "za każdy miesiąc" (for each month) and no official text prescribes the method, so a computation month by month can differ by 1 zł in a month. PIT-28 evens it out.
+
 The `Ryczalt*` column in `status` is the amount in full. The program does not deduct contributions in it. The deductions come only in the annual settlement: the social contributions paid in the year (without FP/FS) and half of the health contributions paid (art. 11 ust. 1 and 1a of the ryczałt act). [Year-end](year.md) describes that. A month without an invoice has no ryczałt, but ZUS is due for every month of the business except the suspended ones.
 
 The permitted rates (`tax.rate`) are 17, 15, 14, 12.5, 12, 10, 8.5, 5.5 and 3 (art. 12 ust. 1 of the ryczałt act).
@@ -94,7 +96,7 @@ FP and FS are worked out apart because they cannot be deducted from revenue. An 
 
 ## The health contribution
 
-The contribution is 9% of the base. The base depends on the revenue from the start of the year less the social contributions, in three brackets (art. 81 ust. 2h of the health insurance act):
+The contribution is 9% of the base. The base depends on the revenue from the start of the year less the social contributions, in three brackets (art. 81 ust. 2f of the health insurance act; the yearly bases are in ust. 2e):
 
 | Cumulative revenue | Monthly base |
 |--------------------|--------------|
@@ -102,9 +104,11 @@ The contribution is 9% of the base. The base depends on the revenue from the sta
 | up to 300 000 PLN | 100% |
 | above 300 000 PLN | 180% |
 
-In the example the contribution rises in April from 498.35 to 830.58: the cumulative revenue of 67 893.20 less social contributions of 1 824.72 exceeds 60 000. Month by month the program assumes the social contributions were paid on time. The annual settlement works them out from the payments.
+In the example the contribution rises in April from 498.35 to 830.58: the cumulative revenue of 67 893.20 less social contributions of 1 824.72 exceeds 60 000. The statute reduces the revenue by the contributions paid (`opłaconych`, ust. 2g) and gives no cut-off day, and the program takes the contributions due up to that month as paid on time. The annual settlement works them out from the payments.
 
-The bracket is set anew every month, and after the year ends there is one bracket for the whole year (see [Year-end](year.md)).
+The bracket is set anew every month, and after the year ends there is one bracket for the whole year (see [Year-end](year.md)). The higher base applies from the month the threshold is crossed (ZUS's guide). Neither the statute nor ZUS says whether a later month can go back to the lower base, and the program recomputes every month.
+
+In the yearly settlement, field 25 of block XII is by ZUS's definition the sum from the documents you filed, and the program prints the sum of the monthly amounts it computed, so use your own DRA amounts if they differ.
 
 ## Payment deadlines
 
@@ -137,7 +141,7 @@ The German holidays in every state: Neujahr, Karfreitag, Ostermontag, 1 May, Chr
 | Allerheiligen (1 Nov) | BW, BY, NW, RP, SL |
 | Buß- und Bettag | SN (the Wednesday between 16 and 22 November) |
 
-Holidays that only some municipalities of a state keep, the program leaves out. You add them yourself as `+MM-DD` days after the calendar code, e.g. `DE-BY +08-15` for Munich or `DE-BY +08-08` for Augsburg (Friedensfest). A test checks the program's holidays, day by day, against the table in `testdata/holidays.txt` (the years 2025-2030).
+Holidays that only some municipalities of a state keep, the program leaves out. You add them yourself as `+MM-DD` days after the calendar code, e.g. `DE-BY +08-15` for Munich or `DE-BY +08-08` for Augsburg (Friedensfest). A test checks the program's holidays, day by day, against the table in `internal/calendar/testdata/holidays.txt` (the years 2025-2030).
 
 ## The yearly figures and their status
 
@@ -172,12 +176,12 @@ A figure's status:
 | `forecast` | from a draft or a projection | the amount with `~` |
 | `unknown` | not published yet | `n/a` |
 
-An amount worked out from several figures takes the status of the weakest. The program does not take a missing figure from the previous year: everything that depends on it shows `n/a`. In `status` the header gives the year's weakest status (`rules official`). This is what 2027 looks like in the version of the program the examples come from. It still lacks the Q4 average wage, and the forecast one is marked `~`:
+An amount worked out from several figures takes the status of the weakest. The program does not take a missing figure from the previous year: everything that depends on it shows `n/a`. In `status` the header gives the year's weakest status (`rules official`). This is what 2027 looks like in the version of the program the examples come from. It still lacks the Q4 average wage. The forecast average wage is official since 3 November 2026 (Monitor Polski 2026 poz. 1098). A figure from a draft or a projection would have the status `forecast`: its amounts would carry `~` and a `[ INFO ]` line at the end would say so.
 
 ```
 Rules for 2027, in PLN
   minimum wage                           4 950.00  official  Dz.U. 2026 poz. 1213
-  forecast average wage                ~10 033.00  forecast  draft 2027 budget
+  forecast average wage                 10 033.00  official  M.P. 2026 poz. 1098
   average wage, Q4 of the year before         n/a  unknown
 
 Monthly contributions
@@ -185,10 +189,9 @@ Monthly contributions
   health, up to 300 000                       n/a
   health, above 300 000                       n/a
   social, preferential                     469.85  433.47 without chorobowa
-  social, full                          ~1 904.66  ~1 757.17 without chorobowa
-  FP/FS, full phase only                  ~147.49
+  social, full                           1 904.66  1 757.17 without chorobowa
+  FP/FS, full phase only                   147.49
 [ WARN ] no 2027 figure for average wage, Q4 of the year before; what depends on it shows n/a
-[ INFO ] ~ marks an amount based on a forecast, not the official figure
 ```
 
 Every year needs an update in January, when GUS and ZUS publish the new values. A new version of the program adds them with their source.

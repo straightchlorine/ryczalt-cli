@@ -35,8 +35,8 @@ settlement.
   by field for PIT-28 and block XII of the DRA (`ryczalt forms`)
 - Handles a suspended business (zawieszenie)
 - Warns when the year's revenue nears a health bracket line
-- Keeps the revenue register: a table, CSV, or a JPK_EWP(4) file checked
-  against the official MF schema
+- Keeps the revenue register: a table, CSV, or a JPK_EWP(4) file; the
+  program's tests check it against the official MF schema
 - Checks the archive (`ryczalt check`): missing KSeF numbers, invoices issued
   late, EU buyers identified by something other than a VAT number
 
@@ -58,7 +58,7 @@ to be installed. The other commands do not need it.
 ## Getting started
 
 ```bash
-ryczalt init ~/invoices    # creates ~/.config/ryczalt.conf (NIP from ksef.conf)
+ryczalt init ~/invoices    # creates ~/.config/ryczalt.conf (NIP from ksef-cli)
 $EDITOR ~/.config/ryczalt.conf
 ryczalt status             # this year, month by month
 ryczalt year               # PIT-28 and the annual health settlement

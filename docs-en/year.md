@@ -9,7 +9,7 @@ description: "What ryczalt gives at year-end: PIT-28(28) and block XII of the ZU
 
 Three commands, `year`, `forms` and `ewid`, take the year from the `YEAR` argument. Without one, until the end of May it is last year, afterwards this one. The commands are described in [Commands](commands.md), and where the figures come from in [How it calculates](rules.md).
 
-The examples come from an archive with made-up data: Jan Kowalski (NIP 1234563218) invoices Beispiel GmbH in Bavaria 4000.00 EUR a month. The business started in June 2025. Ulga na start ran until November 2025, preferential contributions until June 2026, and from July 2026 they are full. In the examples it is 25 November 2026, so the year is still running and the program also works out a year-end estimate.
+The examples come from an archive with made-up data: Jan Kowalski (NIP 1234563218) invoices Beispiel GmbH in Bavaria 4000.00 EUR a month. The business started in June 2025. Ulga na start ran until November 2025, preferential contributions until June 2026, and from July 2026 they are full. In the examples it is 25 November 2026, so the year is still running and the program also works out a year-end estimate. The example runs all three phases in one year to show them. Preferential contributions really last 24 months.
 
 ## PIT-28: `ryczalt year`
 
@@ -24,7 +24,7 @@ Where 2026 stands
   next                      Nov          ZUS by Mon 2026-12-21, ryczalt once invoiced
 ```
 
-The `Where 2026 stands` block shows for how many months of the year there is an invoice, ryczałt paid and ZUS paid. The note `+ Dec 2025` means contributions for a month outside the year (here December), paid in this year. They are deducted in this year. The `next` row gives the nearest deadline.
+The `Where 2026 stands` block shows for how many months of the year there is an invoice, ryczałt paid and ZUS paid. The note `+ Dec 2025` means contributions for a month outside the year (here December), paid in this year. They are deducted in this year. The `next` row gives the nearest deadline. It does not wait for the invoice of a month whose deadline has passed (that month counts as one without revenue), but it still shows that month's unpaid ZUS.
 
 ```
 PIT-28 for 2026  filed 2027-02-15 to 2027-04-30
@@ -35,7 +35,7 @@ PIT-28 for 2026  filed 2027-02-15 to 2027-04-30
   ryczalt 12%                   18 885.00
     - ryczalt already paid     -20 595.00  Jan-Oct, in full
     = refund so far              1 710.00
-  year-end estimate             ~1 975.00  refund if the rest goes like Oct
+  year-end estimate             ~1 974.00  refund if the rest goes like Oct
 ```
 
 The rows of the settlement, from the top:
@@ -48,9 +48,15 @@ The rows of the settlement, from the top:
 | `= taxable base` | revenue less the deductions, rounded to whole zloty |
 | `ryczalt 12%` | the tax on the base, in whole zloty |
 | `- ryczalt already paid` | advances paid for the year's months, December's included |
-| `= to pay` or `= refund` | what is left to pay or to get back |
+| `= to pay` or `= refund` | what is left to pay or to get back; a result of zero reads `= to pay 0.00` |
 
-The deductions never exceed the revenue. What is left over is lost. The period in the heading (`filed 2027-02-15 to 2027-04-30`) runs from 15 February to 30 April of the next year, moved off a weekend or holiday. While the year runs, the `year-end estimate` row assumes that every month still to come brings what the last invoiced one did and is paid on its deadline.
+The deductions never exceed the revenue. What is left over is lost. The period in the heading (`filed 2027-02-15 to 2027-04-30`) runs from 15 February to 30 April of the next year. The last day moves off a weekend or holiday. The first never does: a return filed earlier counts as filed on 15 February (art. 21 ust. 2 pkt 2 of the ryczałt act). While the year runs, the `year-end estimate` row assumes that every month still to come brings what the last invoiced one did and is paid on its deadline. The ryczałt of those months is worked out from 1 January like that of the invoiced ones, so the estimate gives the same figures as the year really invoiced that way. The health bracket of each assumed month follows the running revenue too, so a month can move into a higher bracket in the middle of the assumed months, as it would in a real year.
+
+If the NBP rate of a foreign-currency invoice cannot be fetched, that invoice's revenue is unknown. `year` then prints `n/a` for the revenue and for every figure that depends on it (the base, the tax, what is to pay or to get back, the health bracket and the settlement), makes no year-end estimate and warns, naming the invoices. `forms` refuses: it exits with code 1 and an error that names the invoices and says the figures would leave their revenue out. `ewid --csv` and `ewid --jpk` do the same and write nothing. The plain `ewid` table prints what it has, warns on stderr and exits with code 1. Try again once NBP has published the rate.
+
+A month that was never invoiced keeps the year an estimate only until the deadline for its invoice (the 15th of the next month, moved off a weekend or holiday, as in `status`). After it the month counts as a month without revenue: the year can be complete, `year` and `forms` do not fill the month in with the last invoiced month's revenue, and both name it in a `[ WARN ]`. The footnote with the asterisk lists only the months that are really estimated, not that one. ZUS for that month stays due. When every month is invoiced but the year is not over yet, the footnote reads `no month assumed, the year is not over yet`. For a year before the business began `year` says `no business in 2024: it started 2025-06` where it would say `year not over`.
+
+`year` and `forms` also warn when no ZUS is recorded that the year could deduct: December of the year before, paid in January, or any social or health payment at all. The first reads `nothing recorded for 2025-12: its ZUS, paid in January 2026, is deducted in 2026; record it, e.g. ryczalt paid 2025-12 social AMOUNT --on 2026-01-20 (and health)`, the second `no social or health contribution recorded as paid in 2026: nothing is deducted; record them, e.g. ryczalt paid 2026-01 social AMOUNT --on 2026-02-20 (and health)`. A month with no invoice after its deadline reads `no invoice for Apr-Jul, and its deadline has passed: counted as a month without revenue`.
 
 ## The annual health settlement
 
@@ -72,7 +78,7 @@ Estimated health settlement for 2026  due 2027-05-20 with the ZUS DRA for April*
 | `- social ZUS paid` | the social contributions paid |
 | `= yearly base` | revenue less social, in whole zloty. It picks the bracket: up to 60 000 PLN, up to 300 000 PLN or above |
 | `due for the year` | 9% of the number of insured months times the bracket's monthly base |
-| `- billed month by month` | the sum of the monthly contributions, in runs of the same amount |
+| `- billed month by month` | the sum of the monthly contributions, in runs of the same amount; `n/a` when the rules do not yet have the average wage for that year |
 | `= to pay` or `= overpaid` | a top-up by 20 May of the next year (with a note of which months were billed lower) or an overpayment, which you must apply to get back |
 
 The bracket is set by the whole year's revenue, so one month more or less moves every month. In the current year `status` and `year` warn when the year-end estimate lies closer to a line than one month's revenue, on either side. The 20 May date is the deadline of the ZUS DRA for April, which the settlement is filed with.
@@ -96,9 +102,9 @@ PIT-28(28)  file 2027-02-15 to 2027-04-30, e-Urzad Skarbowy
   P_202    tax base, 12%                        ~190 331.00  whole PLN
   P_217    ryczalt 12%                           ~22 840.00
   P_232    ryczalt due                           ~22 840.00  whole PLN
-  P_236    ryczalt paid                          ~24 815.00  advances for the year's months
-  P_238    overpayment                            ~1 975.00  refunded after filing
-  P_239-50 ryczalt per month (part Q)                        Jan 2 022, Feb 2 028, Mar 2 055, Apr 2 042, May 2 032, Jun 2 058, Jul 2 069, Aug 2 080, Sep 2 099, Oct 2 110, Nov 2 110, Dec 2 110
+  P_236    ryczalt paid                          ~24 814.00  advances for the year's months
+  P_238    overpayment                            ~1 974.00  refunded after filing
+  P_239-50 ryczalt computed per month (Q)                    Jan 2 022, Feb 2 028, Mar 2 055, Apr 2 042, May 2 032, Jun 2 058, Jul 2 069, Aug 2 080, Sep 2 099, Oct 2 110, Nov 2 109, Dec 2 110
   P_100, P_104, P_107, P_114, P_125, P_177 and P_224-P_230 follow from these; the rest is 0
 ```
 
@@ -114,11 +120,15 @@ PIT-28(28):
 | `P_137` | revenue after deductions |
 | `P_202` | the tax base, whole zloty |
 | `P_217`, `P_232` | ryczałt 12%, due |
-| `P_236` | ryczałt paid, that is the advances for the year's months |
-| `P_237` or `P_238` | to pay or overpayment |
-| `P_239-50` | the ryczałt for each month, as paid (part Q) |
+| `P_236` | ryczałt paid: the sum of the payments recorded for the year's months |
+| `P_237` or `P_238` | to pay or overpayment: `P_232` less `P_236`; a result of 0 is shown as `P_237` with 0.00 |
+| `P_239-50` | the ryczałt the program computed for each month of the year, paid or not (part Q) |
 
 The fields `P_100`, `P_104`, `P_107`, `P_114`, `P_125`, `P_177` and `P_224` to `P_230` follow from those above, and the program takes the rest as 0.
+
+Part Q of PIT-28(28) is headed "Ryczałt obliczony za poszczególne miesiące (kwartały) ... (po dokonanych odliczeniach)". The Ministry's guidance says to show the ryczałt computed during the year for each month, also for months that were not paid, so `forms` prints what the program computed, as `status` shows it. The program computes the monthly amounts without deductions (art. 21 ust. 3 of the ryczałt act lets a taxpayer deduct during the year and does not require it), so part Q adds up to more than `P_232` and the difference comes back as the overpayment. No official text says which payments count in `P_236` (for example December's, paid in January), so check it against your own transfers.
+
+`forms` prints `PIT-28(28)` for tax year 2026 only, the year of that form. For another year it prints `PIT-28` and warns that the field numbers are those of PIT-28(28).
 
 ```
 ZUS DRA for April, block XII  health settlement, by 2027-05-20
@@ -131,7 +141,7 @@ ZUS DRA for April, block XII  health settlement, by 2027-05-20
   26       to pay                                   ~996.66
   28       to pay, together                         ~996.66  also into block VI and IX.02; one transfer to your NRS account
 
-* the rest of the year assumed like the last invoiced month; run it again once the year is invoiced
+* Nov-Dec assumed like Oct; run it again once the year is invoiced
 ```
 
 Block XII of the ZUS DRA for April:
@@ -149,7 +159,9 @@ Block XII of the ZUS DRA for April:
 
 Field `24` is 9% of the annual base, not the sum of twelve monthly amounts, so it can differ by a few grosze. While the year is not over, every amount carries `~` and is an estimate: the rest of the year is worked out like the last invoiced month. Run `forms` again once the year is invoiced.
 
-The amounts in the example are an estimate as of 25 November. For a year that is already invoiced, `year` and `forms` print the state `the year is complete` and amounts without `~`.
+The amounts in the example are an estimate as of 25 November. For a year that is already invoiced, `year` and `forms` print the state `the year is complete` and amounts without `~`. When nothing is invoiced yet, `forms` says `nothing invoiced yet`. For a year before the business started it says what `year` says, `no business in YEAR: it started YYYY-MM`.
+
+For a year the program has no figures for (for example 2025: the rules have no health wage for it), the fields of block XII that depend on the missing figure (23 to 29) print `n/a`, and a `[ WARN ]` names what is missing.
 
 ## The revenue register: `ryczalt ewid`
 
@@ -186,7 +198,9 @@ Lp.,Data wpisu,Data uzyskania przychodu,Numer KSeF,Numer dowodu,Identyfikator po
 ...
 ```
 
-With `--jpk` it prints a JPK_EWP(4) file. It needs a `[jpk]` section in the config with the keys `first_name`, `surname`, `birth_date` (`YYYY-MM-DD`) and `tax_office` (the four-digit tax office code). The `email` key is optional. Without the required keys the command exits with code 2 and names the missing ones. `--correction` changes the purpose of the filing from a first file (`CelZlozenia` 1) to a correction (2). The program's tests check the file against the MF schema when `xmllint` is installed.
+With `--jpk` it prints a JPK_EWP(4) file. It needs a `[jpk]` section in the config with the keys `first_name`, `surname`, `birth_date` (`YYYY-MM-DD`) and `tax_office` (the four-digit tax office code). The `email` key is optional. Without the required keys the command exits with code 2 and names the missing ones. `--correction` changes the purpose of the filing from a first file (`CelZlozenia` 1) to a correction (2). The program does not validate the file; its tests check it against the MF schema when `xmllint` is installed.
+
+A taxpayer on ryczałt who is exempt from VAT keeps the register electronically from 1 January 2027 and sends the first JPK_EWP for 2027. A file for 2026 is not required from such a taxpayer.
 
 The result goes to standard output, so you save it by redirecting. Warnings go to stderr, never into the file:
 
@@ -211,7 +225,7 @@ ryczalt ewid --jpk 2026 > JPK_EWP.xml
       <etd:NIP>1234563218</etd:NIP>
       <etd:ImiePierwsze>Jan</etd:ImiePierwsze>
       <etd:Nazwisko>Kowalski</etd:Nazwisko>
-      <etd:DataUrodzenia>1990-01-01</etd:DataUrodzenia>
+      <etd:DataUrodzenia>1990-05-17</etd:DataUrodzenia>
     </OsobaFizyczna>
   </Podmiot1>
   <EWPWiersz>
@@ -238,7 +252,7 @@ The keys `tax.suspended_from` and `tax.suspended_until` (the first and the last 
 - they do not count as insured months, so the health settlement multiplies the base by a smaller number of months,
 - a missing invoice for such a month is not a lapse, and `status` shows `suspended`,
 - a year in which the suspension runs to the end is treated as over once all the months before the suspension are invoiced,
-- an invoice with revenue in a suspended month is counted, but `status` and `year` warn about it.
+- an invoice with revenue in a suspended month is counted, but `status` and `year` warn about it (`FV-8: revenue in a suspended month (2026-08)`).
 
 A suspension counts in whole months. Below, the same year with `suspended_from=2026-11`:
 

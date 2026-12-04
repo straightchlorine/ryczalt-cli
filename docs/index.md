@@ -32,8 +32,8 @@ kwoty do PIT-28 i do rocznego rozliczenia składki zdrowotnej.
   pole po polu do PIT-28 i bloku XII DRA (`ryczalt forms`)
 - Uwzględnia zawieszenie działalności
 - Ostrzega, gdy roczny przychód zbliża się do progu składki zdrowotnej
-- Prowadzi ewidencję przychodów: tabela, CSV lub plik JPK_EWP(4) sprawdzony
-  oficjalnym schematem MF
+- Prowadzi ewidencję przychodów: tabela, CSV lub plik JPK_EWP(4); testy
+  programu sprawdzają go oficjalnym schematem MF
 - Sprawdza archiwum (`ryczalt check`): brakujące numery KSeF, faktury
   wystawione po terminie, kontrahent z UE zidentyfikowany inaczej niż numerem
   VAT
@@ -56,7 +56,7 @@ Pozostałe polecenia go nie potrzebują.
 ## Jak zacząć?
 
 ```bash
-ryczalt init ~/invoices    # tworzy ~/.config/ryczalt.conf (NIP z ksef.conf)
+ryczalt init ~/invoices    # tworzy ~/.config/ryczalt.conf (NIP z ksef-cli)
 $EDITOR ~/.config/ryczalt.conf
 ryczalt status             # bieżący rok, miesiąc po miesiącu
 ryczalt year               # PIT-28 i roczne rozliczenie składki zdrowotnej

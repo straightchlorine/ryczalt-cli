@@ -14,15 +14,20 @@ Program szuka go w tej kolejności:
 
 1. opcja `-c PLIK` polecenia
 2. zmienna `RYCZALT_CONFIG`
-3. `$XDG_CONFIG_HOME/ryczalt.conf`
+3. `$XDG_CONFIG_HOME/ryczalt.conf`, gdy `XDG_CONFIG_HOME` jest ścieżką bezwzględną
 4. `~/.config/ryczalt.conf`
+
+Względne `XDG_CONFIG_HOME` i `XDG_CACHE_HOME` są pomijane, jak chce specyfikacja XDG, i używa się domyślnej ścieżki pod katalogiem domowym.
+
+Gdy nie ma `-c`, `RYCZALT_CONFIG` ani użytecznego `XDG_CONFIG_HOME`, a katalog domowy jest nieznany (np. brak `HOME`), polecenie kończy się kodem 2 z komunikatem, zamiast szukać pliku w bieżącym folderze. Tak samo bez `XDG_CACHE_HOME` i katalogu domowego nie ma gdzie trzymać kursów NBP; błąd dotyczy tylko faktury w obcej walucie.
 
 Opcję `-c` przyjmują wszystkie polecenia poza `rules` i `version`. `init`
 zapisuje plik w tym samym miejscu, w którym inne polecenia go szukają, i nigdy
 nie nadpisuje istniejącego.
 
 Gdy pliku nie ma albo jest błędny, polecenie kończy się kodem 2. Kod 3 oznacza
-ustawienie, którego program nie obsługuje (patrz niżej).
+ustawienie, którego program nie obsługuje (patrz niżej), gdy w pliku nie ma
+innych błędów.
 
 ## Format
 
@@ -65,8 +70,9 @@ Niepusta wartość inna niż `ryczalt`, `monthly` i `exempt` w `form`, `payment`
 
 `period_end` to ostatni dzień okresu rozliczeniowego z umowy (art. 14 ust. 1e
 ustawy o PIT), np. przy stałej miesięcznej opłacie. `service` to dzień
-wykonania usługi, chyba że faktura albo płatność wypadły wcześniej (art. 14
-ust. 1c). Szczegóły liczenia opisuje strona [Jak liczy](rules.md).
+wykonania usługi, chyba że faktura jest wystawiona wcześniej (art. 14
+ust. 1c); program patrzy tylko na datę wystawienia, bo wpłaty od klientów nie są
+zapisywane. Szczegóły liczenia opisuje strona [Jak liczy](rules.md).
 
 ## Sekcja `[zus]`
 
@@ -94,7 +100,7 @@ w formacie `+MM-DD`, np. `DE-BY +08-15`.
 
 ## Sekcja `[ksef]`
 
-Obie wartości są opcjonalne. Określają, jak `ryczalt send` uruchamia ksef-cli.
+Obie wartości są opcjonalne. Określają, jak `ryczalt send` i `ryczalt check` uruchamiają ksef-cli. Ustawień ksef-cli (`env`, `convert_options`) ryczalt nie czyta z jego pliku, tylko pyta o nie poleceniem `ksef config`, uruchomionym tak samo, z `bin=` i `config=`. `ryczalt init` nie ma jeszcze własnej konfiguracji i używa `ksef` z `PATH`.
 
 | Klucz    | Domyślnie                | Opis                                              |
 |----------|--------------------------|---------------------------------------------------|
@@ -170,4 +176,4 @@ tax_office=1471
 ```
 
 Pełny, skomentowany wzór to `ryczalt.conf.example` w repozytorium. `ryczalt
-init` zapisuje ten sam tekst ze ścieżką archiwum oraz z NIP-em, jeśli ma go `ksef.conf`.
+init` zapisuje ten sam tekst ze ścieżką archiwum oraz z NIP-em, jeśli ma go ksef-cli.

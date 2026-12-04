@@ -14,15 +14,20 @@ The program looks for it in this order:
 
 1. the `-c FILE` option of the command
 2. the `RYCZALT_CONFIG` variable
-3. `$XDG_CONFIG_HOME/ryczalt.conf`
+3. `$XDG_CONFIG_HOME/ryczalt.conf`, when `XDG_CONFIG_HOME` is an absolute path
 4. `~/.config/ryczalt.conf`
+
+A relative `XDG_CONFIG_HOME` or `XDG_CACHE_HOME` is ignored, as the XDG specification says, and the default under the home directory is used instead.
+
+When there is no `-c`, no `RYCZALT_CONFIG` and no usable `XDG_CONFIG_HOME`, and the home directory is unknown (for example `HOME` is unset), the command exits with code 2 and says so, instead of looking in the current folder. In the same way, without `XDG_CACHE_HOME` and a home directory there is nowhere to keep the NBP rates; only an invoice in a foreign currency gets the error.
 
 Every command except `rules` and `version` accepts `-c`. `init` writes the file
 to the same place where the other commands look for it, and never overwrites an
 existing one.
 
 If the file is missing or invalid, the command exits with code 2. Code 3 means
-a setting the program does not handle (see below).
+a setting the program does not handle (see below), when nothing else in the file
+is wrong.
 
 ## Format
 
@@ -65,8 +70,9 @@ Any non-empty value other than `ryczalt`, `monthly` and `exempt` in `form`, `pay
 
 `period_end` is the last day of the settlement period agreed in the contract
 (art. 14 ust. 1e of the PIT act), e.g. for a fixed monthly retainer. `service`
-is the day the service is done, unless the invoice or the payment comes earlier
-(art. 14 ust. 1c). The calculation is described on the [How it calculates](rules.md)
+is the day the service is done, unless the invoice is issued earlier
+(art. 14 ust. 1c); the program looks at the issue date only, because payments
+from clients are not recorded. The calculation is described on the [How it calculates](rules.md)
 page.
 
 ## The `[zus]` section
@@ -95,7 +101,7 @@ or `TH`. After it you can list the days that only the client's town keeps, as
 
 ## The `[ksef]` section
 
-Both values are optional. They set how `ryczalt send` runs ksef-cli.
+Both values are optional. They set how `ryczalt send` and `ryczalt check` run ksef-cli. ryczalt does not read ksef-cli's settings (`env`, `convert_options`) from its file; it asks for them with `ksef config`, run the same way, with `bin=` and `config=`. `ryczalt init` has no config of its own yet and uses `ksef` from `PATH`.
 
 | Key      | Default                  | Description                                       |
 |----------|--------------------------|---------------------------------------------------|
@@ -172,4 +178,4 @@ tax_office=1471
 
 The full, commented template is `ryczalt.conf.example` in the repository.
 `ryczalt init` writes the same text with the archive path filled in, and the NIP when
-`ksef.conf` has one.
+ksef-cli has one.

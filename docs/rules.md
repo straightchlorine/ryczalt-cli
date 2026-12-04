@@ -59,6 +59,8 @@ Ryczałt liczy się od początku roku (art. 21 ustawy o zryczałtowanym podatku)
 
 Przykład ze `status`: styczeń 16 852.40, ryczałt 2 022 (12% z 16 852). Luty 33 745.60 narastająco, 12% z 33 746 to 4 049.52, czyli 4 050. Zaliczka za luty to 4 050 minus 2 022, czyli 2 028.
 
+Program liczy ją od 1 stycznia: stawka razy zaokrąglony przychód do tej pory, minus to, co wyniosły wcześniejsze miesiące. Art. 21 ust. 1 ustawy o zryczałtowanym podatku mówi „za każdy miesiąc”, a żaden urzędowy tekst nie podaje sposobu liczenia, więc liczenie miesiąc po miesiącu może się w jednym miesiącu różnić o 1 zł. PIT-28 to wyrównuje.
+
 Kolumna `Ryczalt*` w `status` to kwota w całości. Program nie odlicza w niej składek. Odliczenia robi dopiero roczne rozliczenie: składki społeczne wpłacone w roku (bez FP/FS) i połowa wpłaconych składek zdrowotnych (art. 11 ust. 1 i 1a ustawy o zryczałtowanym podatku). Opisuje to [Rozliczenie roku](year.md). Miesiąc bez faktury nie ma ryczałtu, ale ZUS jest należny za każdy miesiąc działalności, poza miesiącami zawieszenia.
 
 Dopuszczalne stawki (`tax.rate`) to 17, 15, 14, 12.5, 12, 10, 8.5, 5.5 i 3 (art. 12 ust. 1 ustawy o zryczałtowanym podatku).
@@ -94,7 +96,7 @@ Te same liczby pokazuje `ryczalt rules 2026`, także bez chorobowego.
 
 ## Składka zdrowotna
 
-Składka to 9% podstawy. Podstawa zależy od przychodu od początku roku pomniejszonego o składki społeczne, w trzech przedziałach (art. 81 ust. 2h ustawy o świadczeniach opieki zdrowotnej):
+Składka to 9% podstawy. Podstawa zależy od przychodu od początku roku pomniejszonego o składki społeczne, w trzech przedziałach (art. 81 ust. 2f ustawy o świadczeniach opieki zdrowotnej; podstawy roczne są w ust. 2e):
 
 | Przychód narastająco | Podstawa miesięczna |
 |----------------------|---------------------|
@@ -102,9 +104,11 @@ Składka to 9% podstawy. Podstawa zależy od przychodu od początku roku pomniej
 | do 300 000 PLN | 100% |
 | powyżej 300 000 PLN | 180% |
 
-W przykładzie składka rośnie w kwietniu z 498.35 do 830.58: przychód narastający 67 893.20 minus składki społeczne 1 824.72 przekracza 60 000. Miesięcznie program zakłada, że składki społeczne zapłacono w terminie. Roczne rozliczenie liczy je z wpłat.
+W przykładzie składka rośnie w kwietniu z 498.35 do 830.58: przychód narastający 67 893.20 minus składki społeczne 1 824.72 przekracza 60 000. Ustawa pomniejsza przychód o składki opłacone („opłaconych”, ust. 2g) i nie podaje dnia granicznego, a program uznaje składki należne do danego miesiąca za opłacone w terminie. Roczne rozliczenie liczy je z wpłat.
 
-Przedział jest wyznaczany od nowa co miesiąc, a po zakończeniu roku jeden przedział dla całego roku (patrz [Rozliczenie roku](year.md)).
+Przedział jest wyznaczany od nowa co miesiąc, a po zakończeniu roku jeden przedział dla całego roku (patrz [Rozliczenie roku](year.md)). Wyższa podstawa obowiązuje od miesiąca, w którym przekroczono próg (poradnik ZUS). Ani ustawa, ani ZUS nie mówią, czy późniejszy miesiąc może wrócić do niższej podstawy, a program liczy każdy miesiąc od nowa.
+
+W rocznym rozliczeniu pole 25 bloku XII to według definicji ZUS suma z dokumentów, które złożyłeś, a program wypisuje sumę miesięcznych kwot, które sam policzył, więc użyj własnych kwot z DRA, jeśli się różnią.
 
 ## Terminy płatności
 
@@ -137,7 +141,7 @@ Niemieckie święta ogólne: Neujahr, Karfreitag, Ostermontag, 1 maja, Christi H
 | Allerheiligen (1 XI) | BW, BY, NW, RP, SL |
 | Buß- und Bettag | SN (środa 16-22 listopada) |
 
-Święta, które obchodzą tylko niektóre gminy landu, program pomija. Dodajesz je sam jako dni `+MM-DD` po kodzie kalendarza, np. `DE-BY +08-15` dla Monachium albo `DE-BY +08-08` dla Augsburga (Friedensfest). Test sprawdza dzień po dniu święta z kodu względem tabeli w `testdata/holidays.txt` (lata 2025-2030).
+Święta, które obchodzą tylko niektóre gminy landu, program pomija. Dodajesz je sam jako dni `+MM-DD` po kodzie kalendarza, np. `DE-BY +08-15` dla Monachium albo `DE-BY +08-08` dla Augsburga (Friedensfest). Test sprawdza dzień po dniu święta z kodu względem tabeli w `internal/calendar/testdata/holidays.txt` (lata 2025-2030).
 
 ## Liczby roczne i ich status
 
@@ -172,12 +176,12 @@ Status liczby:
 | `forecast` | z projektu lub prognozy | kwota z `~` |
 | `unknown` | jeszcze nieopublikowana | `n/a` |
 
-Kwota wyliczona z kilku liczb ma status najsłabszej z nich. Brakującej liczby program nie bierze z poprzedniego roku: wszystko, co od niej zależy, pokazuje `n/a`. W `status` nagłówek podaje najsłabszy status roku (`rules official`). Tak wygląda rok 2027 w wersji programu, z której pochodzą przykłady. Brakuje w nim jeszcze przeciętnego wynagrodzenia z IV kwartału, a prognozowane jest oznaczone `~`:
+Kwota wyliczona z kilku liczb ma status najsłabszej z nich. Brakującej liczby program nie bierze z poprzedniego roku: wszystko, co od niej zależy, pokazuje `n/a`. W `status` nagłówek podaje najsłabszy status roku (`rules official`). Tak wygląda rok 2027 w wersji programu, z której pochodzą przykłady. Brakuje w nim jeszcze przeciętnego wynagrodzenia z IV kwartału. Prognozowane przeciętne wynagrodzenie jest oficjalne od 3 listopada 2026 (Monitor Polski 2026 poz. 1098). Liczba z projektu lub prognozy miałaby status `forecast`: jej kwoty miałyby `~`, a wiersz `[ INFO ]` na końcu by o tym mówił:
 
 ```
 Rules for 2027, in PLN
   minimum wage                           4 950.00  official  Dz.U. 2026 poz. 1213
-  forecast average wage                ~10 033.00  forecast  draft 2027 budget
+  forecast average wage                 10 033.00  official  M.P. 2026 poz. 1098
   average wage, Q4 of the year before         n/a  unknown
 
 Monthly contributions
@@ -185,10 +189,9 @@ Monthly contributions
   health, up to 300 000                       n/a
   health, above 300 000                       n/a
   social, preferential                     469.85  433.47 without chorobowa
-  social, full                          ~1 904.66  ~1 757.17 without chorobowa
-  FP/FS, full phase only                  ~147.49
+  social, full                           1 904.66  1 757.17 without chorobowa
+  FP/FS, full phase only                   147.49
 [ WARN ] no 2027 figure for average wage, Q4 of the year before; what depends on it shows n/a
-[ INFO ] ~ marks an amount based on a forecast, not the official figure
 ```
 
 Każdy rok wymaga aktualizacji w styczniu, gdy GUS i ZUS ogłaszają nowe wartości. Nowa wersja programu dodaje je razem ze źródłem.

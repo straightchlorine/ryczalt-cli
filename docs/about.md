@@ -28,15 +28,37 @@ description: "Czego ryczalt-cli nie robi, jak ułożony jest kod i jak uruchomi�
 
 ## Rozwój
 
-Cały kod leży w `cmd/ryczalt/` jako jeden pakiet `main` i korzysta wyłącznie
-z biblioteki standardowej Go.
+Polecenia leżą w `cmd/ryczalt/`, po jednym pliku na polecenie, jako pakiet
+`main`. Reszta jest w `internal/`. Kod korzysta wyłącznie z biblioteki
+standardowej Go.
+
+- `money`: kwoty w groszach z informacją, jak pewne są, zaokrąglanie i zapis w PLN.
+- `calendar`: święta, dni robocze i przesuwanie terminu z dni wolnych.
+- `finding`: ostrzeżenie lub uwaga o księgach jako wartość, bez drukowania.
+- `rules`: liczby na dany rok z ich źródłami, stawki składek, stawki ryczałtu
+  i progi składki zdrowotnej.
+- `config`: wczytuje `ryczalt.conf` do jednej wartości.
+- `archive`: foldery z fakturami na dysku wczytane do faktur, uwagi o nich
+  i kolejny `invoice.json`.
+- `payments`: rejestr wpłat: odczyt, dopisywanie, unieważnianie wierszy.
+- `nbp`: kursy NBP z tabeli A, z pamięcią podręczną.
+- `tax`: miesiące i lata policzone z faktur i wpłat oraz to, co z nich
+  pokazują `status`, `year` i `forms`. Nie czyta ani nie zapisuje plików.
+- `register`: ewidencja przychodów: jej wiersze, jako CSV i jako plik JPK_EWP(4).
+- `archivetest`: budowanie archiwów faktur do testów.
+
+Importy idą w jedną stronę: `money`, `calendar` i `finding` nie importują
+żadnego z pozostałych; `rules`, `config`, `archive`, `payments` i `nbp`
+korzystają tylko z tych trzech (`config` także z `rules`); `tax` korzysta ze
+wszystkich tych pakietów, `register` z `tax`, a polecenia ze wszystkiego.
 
 ```bash
 go test ./...
 ```
 
-Test pliku JPK_EWP sprawdza go oficjalnym schematem MF z `testdata/` za pomocą
-`xmllint`. Bez `xmllint` ten fragment testu jest pomijany.
+Test pliku JPK_EWP w `internal/register` sprawdza go oficjalnym schematem MF
+z jego `testdata/` za pomocą `xmllint`. Bez `xmllint` ten fragment testu jest
+pomijany.
 
 ## Licencja
 

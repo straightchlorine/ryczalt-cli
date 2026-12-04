@@ -9,7 +9,7 @@ description: "Co daje ryczalt przy rozliczeniu roku: kwoty do PIT-28(28) i bloku
 
 Trzy polecenia, `year`, `forms` i `ewid`, biorą rok z argumentu `YEAR`. Bez argumentu do końca maja jest to rok poprzedni, potem bieżący. Opisy poleceń są w [Poleceniach](commands.md), a skąd biorą się liczby, w [Jak liczy](rules.md).
 
-Przykłady pochodzą z archiwum ze zmyślonymi danymi: Jan Kowalski (NIP 1234563218) wystawia Beispiel GmbH z Bawarii fakturę na 4000.00 EUR miesięcznie. Działalność ruszyła w czerwcu 2025. Ulga na start trwała do listopada 2025, składki preferencyjne do czerwca 2026, od lipca 2026 są pełne. W przykładach jest 25 listopada 2026, więc rok jeszcze trwa i program liczy też szacunek na koniec roku.
+Przykłady pochodzą z archiwum ze zmyślonymi danymi: Jan Kowalski (NIP 1234563218) wystawia Beispiel GmbH z Bawarii fakturę na 4000.00 EUR miesięcznie. Działalność ruszyła w czerwcu 2025. Ulga na start trwała do listopada 2025, składki preferencyjne do czerwca 2026, od lipca 2026 są pełne. W przykładach jest 25 listopada 2026, więc rok jeszcze trwa i program liczy też szacunek na koniec roku. Przykład przechodzi przez wszystkie trzy fazy w jednym roku, żeby je pokazać. Składki preferencyjne naprawdę trwają 24 miesiące.
 
 ## PIT-28: `ryczalt year`
 
@@ -24,7 +24,7 @@ Where 2026 stands
   next                      Nov          ZUS by Mon 2026-12-21, ryczalt once invoiced
 ```
 
-Blok `Where 2026 stands` pokazuje, za ile miesięcy roku jest faktura, wpłacony ryczałt i ZUS. Dopisek `+ Dec 2025` oznacza składki za miesiąc spoza roku (tu grudzień), wpłacone w tym roku. Są odliczane w tym roku. Wiersz `next` podaje najbliższy termin.
+Blok `Where 2026 stands` pokazuje, za ile miesięcy roku jest faktura, wpłacony ryczałt i ZUS. Dopisek `+ Dec 2025` oznacza składki za miesiąc spoza roku (tu grudzień), wpłacone w tym roku. Są odliczane w tym roku. Wiersz `next` podaje najbliższy termin. Miesiąca bez faktury po jej terminie nie czeka na fakturę (liczy się jako miesiąc bez przychodu), ale jego niezapłacony ZUS się pojawia.
 
 ```
 PIT-28 for 2026  filed 2027-02-15 to 2027-04-30
@@ -35,7 +35,7 @@ PIT-28 for 2026  filed 2027-02-15 to 2027-04-30
   ryczalt 12%                   18 885.00
     - ryczalt already paid     -20 595.00  Jan-Oct, in full
     = refund so far              1 710.00
-  year-end estimate             ~1 975.00  refund if the rest goes like Oct
+  year-end estimate             ~1 974.00  refund if the rest goes like Oct
 ```
 
 Wiersze rozliczenia, od góry:
@@ -48,9 +48,15 @@ Wiersze rozliczenia, od góry:
 | `= taxable base` | przychód minus odliczenia, zaokrąglony do pełnych złotych |
 | `ryczalt 12%` | podatek od podstawy, w pełnych złotych |
 | `- ryczalt already paid` | zaliczki wpłacone za miesiące roku, razem z grudniową |
-| `= to pay` albo `= refund` | to, co zostaje do zapłaty albo do zwrotu |
+| `= to pay` albo `= refund` | to, co zostaje do zapłaty albo do zwrotu; wynik zero to `= to pay 0.00` |
 
-Odliczenia nie przekroczą przychodu. Nadwyżka przepada. Terminy w nagłówku (`filed 2027-02-15 to 2027-04-30`) to okres od 15 lutego do 30 kwietnia następnego roku, przesunięty z weekendu lub święta. Dopóki rok trwa, wiersz `year-end estimate` zakłada, że każdy kolejny miesiąc przyniesie tyle co ostatni zafakturowany i zostanie opłacony w terminie.
+Odliczenia nie przekroczą przychodu. Nadwyżka przepada. Terminy w nagłówku (`filed 2027-02-15 to 2027-04-30`) to okres od 15 lutego do 30 kwietnia następnego roku. Ostatni dzień przesuwa się z weekendu lub święta. Pierwszy nigdy: zeznanie złożone wcześniej uznaje się za złożone 15 lutego (art. 21 ust. 2 pkt 2 ustawy o ryczałcie). Dopóki rok trwa, wiersz `year-end estimate` zakłada, że każdy kolejny miesiąc przyniesie tyle co ostatni zafakturowany i zostanie opłacony w terminie. Ryczałt tych miesięcy liczy się od 1 stycznia tak samo jak ryczałt miesięcy zafakturowanych, więc szacunek daje te same kwoty, co rok naprawdę zafakturowany w ten sposób. Przedział składki zdrowotnej każdego założonego miesiąca też idzie za bieżącym przychodem, więc miesiąc może wejść w wyższy przedział w środku założonych miesięcy, tak jak w prawdziwym roku.
+
+Gdy nie da się pobrać kursu NBP dla faktury w obcej walucie, przychód z tej faktury jest nieznany. `year` pisze wtedy `n/a` przy przychodzie i przy każdej kwocie, która od niego zależy (podstawa, podatek, to, co do zapłaty lub do zwrotu, przedział składki zdrowotnej i rozliczenie), nie robi szacunku końca roku i ostrzega, wymieniając faktury. `forms` odmawia: kończy się kodem 1 i błędem, który wymienia faktury i mówi, że kwoty pominęłyby ich przychód. `ewid --csv` i `ewid --jpk` robią to samo i niczego nie zapisują. Zwykła tabela `ewid` wypisuje to, co ma, ostrzega na stderr i kończy się kodem 1. Spróbuj ponownie, gdy NBP opublikuje kurs.
+
+Miesiąc, którego nigdy nie zafakturowano, utrzymuje rok jako szacunek tylko do terminu na jego fakturę (15. dnia następnego miesiąca, z przesunięciem z weekendu lub święta, jak w `status`). Potem miesiąc liczy się jako miesiąc bez przychodu: rok może być zakończony, `year` i `forms` nie dopisują do niego przychodu ostatniego zafakturowanego miesiąca, a oba wymieniają go w `[ WARN ]`. Przypis z gwiazdką wymienia tylko miesiące, które naprawdę są szacowane, bez tego. ZUS za ten miesiąc nadal jest należny. Gdy każdy miesiąc jest zafakturowany, a rok jeszcze trwa, przypis brzmi `no month assumed, the year is not over yet`. Dla roku sprzed początku działalności `year` pisze `no business in 2024: it started 2025-06` tam, gdzie napisałby `year not over`.
+
+`year` i `forms` ostrzegają też, gdy nie ma zapisanego ZUS, który rok mógłby odliczyć: grudnia roku poprzedniego, płaconego w styczniu, albo w ogóle żadnej wpłaty składek społecznych lub zdrowotnych. Pierwsze brzmi `nothing recorded for 2025-12: its ZUS, paid in January 2026, is deducted in 2026; record it, e.g. ryczalt paid 2025-12 social AMOUNT --on 2026-01-20 (and health)`, drugie `no social or health contribution recorded as paid in 2026: nothing is deducted; record them, e.g. ryczalt paid 2026-01 social AMOUNT --on 2026-02-20 (and health)`. Miesiąc bez faktury po jej terminie to `no invoice for Apr-Jul, and its deadline has passed: counted as a month without revenue`.
 
 ## Roczne rozliczenie składki zdrowotnej
 
@@ -72,7 +78,7 @@ Estimated health settlement for 2026  due 2027-05-20 with the ZUS DRA for April*
 | `- social ZUS paid` | wpłacone składki społeczne |
 | `= yearly base` | przychód minus społeczne, w pełnych złotych. Decyduje o przedziale: do 60 000 PLN, do 300 000 PLN albo powyżej |
 | `due for the year` | 9% z liczby ubezpieczonych miesięcy razy miesięczna podstawa przedziału |
-| `- billed month by month` | suma składek miesięcznych, w seriach o tej samej kwocie |
+| `- billed month by month` | suma składek miesięcznych, w seriach o tej samej kwocie; `n/a`, gdy w regułach nie ma jeszcze przeciętnego wynagrodzenia za ten rok |
 | `= to pay` albo `= overpaid` | dopłata do 20 maja następnego roku (z dopiskiem, które miesiące rozliczono niżej) albo nadpłata, o której zwrot trzeba wnioskować |
 
 Przedział wyznacza przychód całego roku, więc jeden miesiąc więcej lub mniej przesuwa wszystkie miesiące. W bieżącym roku `status` i `year` ostrzegają, gdy szacunek końca roku leży od progu bliżej niż jeden miesiąc przychodu, po dowolnej stronie. Termin 20 maja to termin ZUS DRA za kwiecień, z którą składa się rozliczenie.
@@ -96,9 +102,9 @@ PIT-28(28)  file 2027-02-15 to 2027-04-30, e-Urzad Skarbowy
   P_202    tax base, 12%                        ~190 331.00  whole PLN
   P_217    ryczalt 12%                           ~22 840.00
   P_232    ryczalt due                           ~22 840.00  whole PLN
-  P_236    ryczalt paid                          ~24 815.00  advances for the year's months
-  P_238    overpayment                            ~1 975.00  refunded after filing
-  P_239-50 ryczalt per month (part Q)                        Jan 2 022, Feb 2 028, Mar 2 055, Apr 2 042, May 2 032, Jun 2 058, Jul 2 069, Aug 2 080, Sep 2 099, Oct 2 110, Nov 2 110, Dec 2 110
+  P_236    ryczalt paid                          ~24 814.00  advances for the year's months
+  P_238    overpayment                            ~1 974.00  refunded after filing
+  P_239-50 ryczalt computed per month (Q)                    Jan 2 022, Feb 2 028, Mar 2 055, Apr 2 042, May 2 032, Jun 2 058, Jul 2 069, Aug 2 080, Sep 2 099, Oct 2 110, Nov 2 109, Dec 2 110
   P_100, P_104, P_107, P_114, P_125, P_177 and P_224-P_230 follow from these; the rest is 0
 ```
 
@@ -114,11 +120,15 @@ PIT-28(28):
 | `P_137` | przychód po odliczeniach |
 | `P_202` | podstawa opodatkowania, pełne złote |
 | `P_217`, `P_232` | ryczałt 12%, należny |
-| `P_236` | ryczałt zapłacony, czyli zaliczki za miesiące roku |
-| `P_237` albo `P_238` | do zapłaty albo nadpłata |
-| `P_239-50` | ryczałt za każdy miesiąc, tak jak zapłacony (część Q) |
+| `P_236` | ryczałt zapłacony: suma zapisanych wpłat za miesiące roku |
+| `P_237` albo `P_238` | do zapłaty albo nadpłata: `P_232` minus `P_236`; wynik 0 jest pokazany jako `P_237` z 0.00 |
+| `P_239-50` | ryczałt, który program policzył za każdy miesiąc roku, zapłacony czy nie (część Q) |
 
 Pola `P_100`, `P_104`, `P_107`, `P_114`, `P_125`, `P_177` i `P_224` do `P_230` wynikają z powyższych, a resztę program uznaje za 0.
+
+Część Q PIT-28(28) nosi nagłówek „Ryczałt obliczony za poszczególne miesiące (kwartały) ... (po dokonanych odliczeniach)”. Według wskazówek Ministerstwa należy wpisać ryczałt obliczony w ciągu roku za każdy miesiąc, także za miesiące niezapłacone, więc `forms` wypisuje to, co program policzył, tak jak pokazuje `status`. Program liczy miesięczne kwoty bez odliczeń (art. 21 ust. 3 ustawy o ryczałcie pozwala odliczać w ciągu roku, ale tego nie wymaga), więc część Q daje w sumie więcej niż `P_232`, a różnica wraca jako nadpłata. Żaden oficjalny tekst nie mówi, które wpłaty liczą się do `P_236` (na przykład grudniowa, zapłacona w styczniu), więc sprawdź to z własnymi przelewami.
+
+`forms` pisze `PIT-28(28)` tylko dla roku podatkowego 2026, czyli roku tego formularza. Dla innego roku pisze `PIT-28` i ostrzega, że numery pól są z PIT-28(28).
 
 ```
 ZUS DRA for April, block XII  health settlement, by 2027-05-20
@@ -131,7 +141,7 @@ ZUS DRA for April, block XII  health settlement, by 2027-05-20
   26       to pay                                   ~996.66
   28       to pay, together                         ~996.66  also into block VI and IX.02; one transfer to your NRS account
 
-* the rest of the year assumed like the last invoiced month; run it again once the year is invoiced
+* Nov-Dec assumed like Oct; run it again once the year is invoiced
 ```
 
 Blok XII ZUS DRA za kwiecień:
@@ -149,7 +159,9 @@ Blok XII ZUS DRA za kwiecień:
 
 Pole `24` to 9% rocznej podstawy, nie suma dwunastu miesięcznych kwot, więc może się różnić o kilka groszy. Gdy rok nie jest zakończony, wszystkie kwoty mają przedrostek `~` i są szacunkiem: reszta roku jest liczona tak jak ostatni zafakturowany miesiąc. Uruchom `forms` ponownie, gdy rok będzie zafakturowany.
 
-Kwoty w przykładzie to szacunek na dzień 25 listopada. Dla roku, który jest już zafakturowany, `year` i `forms` wypisują stan `the year is complete` i kwoty bez `~`.
+Kwoty w przykładzie to szacunek na dzień 25 listopada. Dla roku, który jest już zafakturowany, `year` i `forms` wypisują stan `the year is complete` i kwoty bez `~`. Gdy nic nie jest jeszcze zafakturowane, `forms` pisze `nothing invoiced yet`. Dla roku przed początkiem działalności pisze to samo co `year`: `no business in YEAR: it started YYYY-MM`.
+
+Dla roku, dla którego program nie ma liczb (na przykład 2025: w regułach brak przeciętnego wynagrodzenia na zdrowotną), pola bloku XII zależne od brakującej liczby (23 do 29) mają `n/a`, a `[ WARN ]` mówi, czego brakuje.
 
 ## Ewidencja przychodów: `ryczalt ewid`
 
@@ -186,7 +198,9 @@ Lp.,Data wpisu,Data uzyskania przychodu,Numer KSeF,Numer dowodu,Identyfikator po
 ...
 ```
 
-Z `--jpk` wypisuje plik JPK_EWP(4). Wymaga w konfiguracji sekcji `[jpk]` z kluczami `first_name`, `surname`, `birth_date` (`RRRR-MM-DD`) i `tax_office` (czterocyfrowy kod urzędu skarbowego). Klucz `email` jest opcjonalny. Bez wymaganych kluczy polecenie kończy się kodem 2 i wymienia brakujące. `--correction` zmienia cel złożenia z pierwszego pliku (`CelZlozenia` 1) na korektę (2). Testy programu sprawdzają plik ze schematem MF, jeśli jest `xmllint`.
+Z `--jpk` wypisuje plik JPK_EWP(4). Wymaga w konfiguracji sekcji `[jpk]` z kluczami `first_name`, `surname`, `birth_date` (`RRRR-MM-DD`) i `tax_office` (czterocyfrowy kod urzędu skarbowego). Klucz `email` jest opcjonalny. Bez wymaganych kluczy polecenie kończy się kodem 2 i wymienia brakujące. `--correction` zmienia cel złożenia z pierwszego pliku (`CelZlozenia` 1) na korektę (2). Program nie waliduje pliku; jego testy sprawdzają plik ze schematem MF, jeśli jest `xmllint`.
+
+Podatnik na ryczałcie zwolniony z VAT prowadzi ewidencję elektronicznie od 1 stycznia 2027 i składa pierwszy plik JPK_EWP za 2027. Pliku za 2026 od takiego podatnika nie wymaga się.
 
 Wynik trafia na standardowe wyjście, więc zapisujesz go przekierowaniem. Ostrzeżenia idą na stderr, nigdy do pliku:
 
@@ -211,7 +225,7 @@ ryczalt ewid --jpk 2026 > JPK_EWP.xml
       <etd:NIP>1234563218</etd:NIP>
       <etd:ImiePierwsze>Jan</etd:ImiePierwsze>
       <etd:Nazwisko>Kowalski</etd:Nazwisko>
-      <etd:DataUrodzenia>1990-01-01</etd:DataUrodzenia>
+      <etd:DataUrodzenia>1990-05-17</etd:DataUrodzenia>
     </OsobaFizyczna>
   </Podmiot1>
   <EWPWiersz>
@@ -238,7 +252,7 @@ Klucze `tax.suspended_from` i `tax.suspended_until` (pierwszy i ostatni miesiąc
 - nie liczą się do ubezpieczonych miesięcy, więc rozliczenie zdrowotne mnoży podstawę przez mniejszą liczbę miesięcy,
 - brakująca faktura za taki miesiąc nie jest uchybieniem, a `status` pokazuje `suspended`,
 - rok, w którym zawieszenie trwa do końca, jest uznany za zakończony, gdy zafakturowano wszystkie miesiące przed zawieszeniem,
-- faktura z przychodem w miesiącu zawieszenia jest liczona, ale `status` i `year` ostrzegają o niej.
+- faktura z przychodem w miesiącu zawieszenia jest liczona, ale `status` i `year` ostrzegają o niej (`FV-8: revenue in a suspended month (2026-08)`).
 
 Zawieszenie liczy się pełnymi miesiącami. Poniżej ten sam rok z `suspended_from=2026-11`:
 
