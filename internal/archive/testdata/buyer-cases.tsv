@@ -7,7 +7,7 @@
 # fields: the receiver's custom fields as key=value pairs joined with ";".
 # kind: nip, vat, other, none, or refused (ksef-cli refuses to convert the draft).
 # code: PL for nip, the KodUE prefix for vat, the country written for other and
-# none (empty when unknown). id: the identifier as written, empty for none and refused.
+# none (empty when unknown). id: the NIP without separators, the VAT number without its prefix, or the other id as typed; empty for none and refused.
 name	country	fields	kind	code	id
 nip-key	Polska	NIP=1234563218	nip	PL	1234563218
 nip-dashes	Polska	NIP=123-456-32-18	nip	PL	1234563218
