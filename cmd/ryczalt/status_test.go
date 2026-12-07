@@ -105,6 +105,7 @@ Next payment  Thu 2026-08-20, for 2026-07
   zus             1 286.76  social 456.18, health 830.58
   ryczalt                   not yet invoiced
   total           1 286.76  PLN
+  revenue              n/a  Jan-Jul, for the ZUS DRA (block XI, field 13)
 `
 	if string(b) != want {
 		t.Errorf("got\n%s\nwant\n%s", b, want)
@@ -308,6 +309,7 @@ Overdue       Fri 2026-11-20, for 2026-10
   zus               954.53  social 456.18, health 498.35
   ryczalt         1 600.00  in full*
   total           2 554.53  PLN
+  revenue        13 332.00  Jan-Oct, for the ZUS DRA (block XI, field 13)
 
 [ INFO ] no payments recorded yet; if all were paid on time: ryczalt paid --on-due 2026-10
 `
@@ -428,5 +430,40 @@ func TestStatusNextPaymentShowsUnknownFPFS(t *testing.T) {
 
 	if want := "social n/a, health n/a, FP/FS n/a\n"; !strings.Contains(r.b.String(), want) {
 		t.Errorf("want %q in:\n%s", want, r.b.String())
+	}
+}
+
+// The revenue row names the months it adds up, and is left out for a month
+// of an earlier year.
+func TestNextPaymentRevenueRow(t *testing.T) {
+	c := config.Config{Rate: "12", RevenueBasis: "period_end", BusinessStart: day(t, "2026-01-01"),
+		PreferentialUntil: day(t, "2027-12-01"), Chorobowa: true}
+
+	cases := []struct {
+		name  string
+		year  int
+		today string
+		want  string
+	}{
+		{"January", 2026, "2026-01-10", "  revenue              n/a  Jan, for the ZUS DRA (block XI, field 13)\n"},
+		{"a carried month of last year", 2027, "2027-01-10", ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			today := day(t, tc.today)
+			months, _ := tax.BuildYear(c, nil, nil, 2026, today, testPLN(t, c))
+
+			r := newReport(nil)
+			printStatus(r, tax.StatusOf(c, tc.year, today, months), nil)
+
+			got := r.b.String()
+			if tc.want == "" && strings.Contains(got, "revenue  ") {
+				t.Errorf("want no revenue row in:\n%s", got)
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("want %q in:\n%s", tc.want, got)
+			}
+		})
 	}
 }

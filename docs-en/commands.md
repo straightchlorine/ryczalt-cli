@@ -302,6 +302,7 @@ Next payment  Mon 2026-12-21, for 2026-11
   zus             2 757.34  social 1 788.29, health 830.58, FP/FS 138.47
   ryczalt                   not yet invoiced
   total           2 757.34  PLN
+  revenue              n/a  Jan-Nov, for the ZUS DRA (block XI, field 13)
 
 1 more note about the archive: ryczalt check
 ```
@@ -323,6 +324,8 @@ The `State` column says where the month stands:
 | `suspended` | a suspended month, nothing is due |
 
 Below the table come the year's revenue with the health bracket, the next payment (or the overdue one, as `Overdue`) and notes about the archive. While no payment is recorded, `status` suggests `ryczalt paid --on-due`. The command exits with code 1 when any month shows `[ FAIL ]`. A month whose ryczałt comes to 0 owes none, and a suspended month with an invoice owes ryczałt only: the next payment shows no ZUS row for it.
+
+The `revenue` row under the next payment is the revenue from 1 January to the end of the month paid for, without the months of a suspension. It is the figure the ZUS DRA asks for in block XI, field 13, so you can copy it there. It is the revenue itself, not reduced by the contributions: ZUS's guide asks for the "kwota przychodów osiągniętych", while the bracket of the ryczałt is worked out on the revenue less the social contributions (art. 81 ust. 2g). It reads `n/a` while an invoice of those months is not out yet, a missed invoice counts as 0, and the row is absent for a month carried over from last year.
 
 Two warnings in the `rates` group concern invoices that do not fit the business months. `FV-1: revenue on 2026-01-31, before tax.business_start; not counted` means the revenue date falls before the business began, so the invoice is left out of the year. `FV-8: revenue in a suspended month (2026-08)` means the invoice is counted, although the month is suspended. `year` and `forms` print the same two. `ewid` keeps an invoice dated before the business began in the register and prints the first warning for it, so its total can be higher than the revenue of the year. A rate that NBP has not published is reported in the same group.
 
@@ -347,6 +350,7 @@ Overdue       Fri 2026-02-20, for 2026-01
   zus               954.53  social 456.18, health 498.35
   ryczalt         2 022.00  in full*
   total           2 976.53  PLN
+  revenue        16 852.40  Jan, for the ZUS DRA (block XI, field 13)
 
 [ INFO ] no payments recorded yet; if all were paid on time: ryczalt paid --on-due 2026-01..2026-10
 ```

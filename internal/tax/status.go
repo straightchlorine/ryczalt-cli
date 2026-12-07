@@ -28,6 +28,12 @@ type NextPayment struct {
 	Overdue bool         // its deadline has passed
 	Owed    money.Amount // the ZUS still to pay
 	Total   money.Amount // that and the ryczałt, when it is known and unpaid
+
+	// RevenueToDate is the revenue from 1 January of Month's year to the end of
+	// Month, without the suspended months: the figure of block XI, field 13 of
+	// the ZUS DRA. It is nil when Month is of an earlier year than the view,
+	// because only that year's open months are carried over.
+	RevenueToDate *money.Amount
 }
 
 // PaidHint is the months whose deadline has passed with no payment recorded
@@ -89,6 +95,7 @@ func StatusOf(c config.Config, year int, today time.Time, months []Month) Status
 
 	if v.Next >= 0 {
 		v.Pay = nextPaymentOf(months[v.Next], today)
+		v.Pay.RevenueToDate = revenueToDate(months, v.Next, year)
 	}
 
 	return v
@@ -161,6 +168,32 @@ func nextPaymentOf(m Month, today time.Time) *NextPayment {
 	}
 
 	return p
+}
+
+// revenueToDate sums the revenue of year's months up to the one at index last,
+// leaving out the suspended ones. A month whose invoice is not due yet makes
+// the sum unknown, a missed one counts as 0. It is nil when that month is of
+// an earlier year.
+func revenueToDate(months []Month, last, year int) *money.Amount {
+	if months[last].Start.Year() != year {
+		return nil
+	}
+
+	sum := noAmount
+	for _, m := range months[:last+1] {
+		if m.Start.Year() != year || m.Suspended {
+			continue
+		}
+
+		rev := m.Revenue
+		if !m.Invoiced && !m.Missed {
+			rev.Status = money.Unknown // the invoice is not out yet
+		}
+
+		sum = sum.Plus(rev)
+	}
+
+	return &sum
 }
 
 // paidHintOf is the months of year whose payment deadline has passed, when no

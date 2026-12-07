@@ -219,6 +219,15 @@ func printNextPayment(w *report, v tax.StatusView) {
 	}
 
 	row("total", money.Text(v.Pay.Total), "PLN", true)
+
+	if v.Pay.RevenueToDate != nil {
+		months := "Jan"
+		if m.Start.Month() > time.January {
+			months += "-" + m.Start.Format("Jan")
+		}
+
+		row("revenue", money.Text(*v.Pay.RevenueToDate), months+", for the ZUS DRA (block XI, field 13)", false)
+	}
 }
 
 // printStatusReminders writes the hint to record payments, and what is still

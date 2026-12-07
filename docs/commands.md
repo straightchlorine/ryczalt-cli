@@ -302,6 +302,7 @@ Next payment  Mon 2026-12-21, for 2026-11
   zus             2 757.34  social 1 788.29, health 830.58, FP/FS 138.47
   ryczalt                   not yet invoiced
   total           2 757.34  PLN
+  revenue              n/a  Jan-Nov, for the ZUS DRA (block XI, field 13)
 
 1 more note about the archive: ryczalt check
 ```
@@ -323,6 +324,8 @@ Kolumna `State` mówi, jak stoi miesiąc:
 | `suspended` | miesiąc zawieszenia, nic nie jest należne |
 
 Pod tabelą jest przychód od początku roku z progiem składki zdrowotnej, następna płatność (albo zaległa, jako `Overdue`) i uwagi o archiwum. Dopóki nie zapisano żadnej wpłaty, `status` podpowiada `ryczalt paid --on-due`. Polecenie kończy się kodem 1, gdy któryś miesiąc ma `[ FAIL ]`. Miesiąc, w którym ryczałt wynosi 0, nie jest zaległy, a zawieszony miesiąc z fakturą zalega tylko z ryczałtem: w następnej płatności nie ma dla niego wiersza ZUS.
+
+Wiersz `revenue` pod następną płatnością to przychód od 1 stycznia do końca miesiąca, za który się płaci, bez miesięcy zawieszenia. To kwota, o którą deklaracja ZUS DRA pyta w polu 13 w bloku XI, więc można ją stamtąd przepisać. Jest to sam przychód, niepomniejszony o składki: poradnik ZUS pyta o „kwotę przychodów osiągniętych”, a przedział ryczałtu liczy się od przychodu pomniejszonego o składki na ubezpieczenia społeczne (art. 81 ust. 2g). Dopóki faktury któregoś z tych miesięcy nie ma jeszcze w archiwum, wiersz pokazuje `n/a`; pominięta faktura liczy się jako 0, a dla miesiąca przeniesionego z poprzedniego roku wiersza nie ma.
 
 Dwa ostrzeżenia w grupie `rates` dotyczą faktur, które nie pasują do miesięcy działalności. `FV-1: revenue on 2026-01-31, before tax.business_start; not counted` znaczy, że data przychodu wypada przed początkiem działalności, więc faktura nie wchodzi do roku. `FV-8: revenue in a suspended month (2026-08)` znaczy, że faktura jest liczona, choć miesiąc jest zawieszony. `year` i `forms` wypisują te same dwa. `ewid` zostawia w rejestrze fakturę z datą sprzed początku działalności i wypisuje dla niej pierwsze z ostrzeżeń, więc jego suma może być wyższa niż przychód roku. Kurs, którego NBP jeszcze nie opublikował, jest zgłaszany w tej samej grupie.
 
@@ -347,6 +350,7 @@ Overdue       Fri 2026-02-20, for 2026-01
   zus               954.53  social 456.18, health 498.35
   ryczalt         2 022.00  in full*
   total           2 976.53  PLN
+  revenue        16 852.40  Jan, for the ZUS DRA (block XI, field 13)
 
 [ INFO ] no payments recorded yet; if all were paid on time: ryczalt paid --on-due 2026-01..2026-10
 ```
