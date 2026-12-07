@@ -250,17 +250,11 @@ func uploadAfterSend(c config.Config, w *report) error {
 func cmdSend(args []string) error {
 	flags, cfgFlag := commandFlags("send")
 	yes := yesFlag(flags)
-	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: ryczalt send [-c CONFIG] [--yes|-y] [MONTH]\n"+
-			"MONTH is the month of work; by default the one invoice not yet in KSeF.")
-	}
-
 	if err := parseFlags(flags, args); err != nil {
 		return usagef("%w", err)
 	}
 	if flags.NArg() > 1 {
-		flags.Usage()
-		return usagef("too many arguments")
+		return usageErr("send", "send takes at most one MONTH, like 2026-11, got %q", flags.Args())
 	}
 
 	c, err := loadConfig(*cfgFlag)

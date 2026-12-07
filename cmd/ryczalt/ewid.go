@@ -35,13 +35,6 @@ func parseEwidArgs(args []string) (ewidArgs, error) {
 		"with --jpk: a correction (CelZlozenia 2) of a file already sent",
 	)
 
-	flags.Usage = func() {
-		fmt.Fprintln(
-			os.Stderr,
-			"usage: ryczalt ewid [-c CONFIG] [--csv | --jpk [--correction]] [YEAR]",
-		)
-	}
-
 	if err := parseFlags(flags, args); err != nil {
 		return ewidArgs{}, usagef("%w", err)
 	}
@@ -52,9 +45,15 @@ func parseEwidArgs(args []string) (ewidArgs, error) {
 	switch y, ok := parseYear(flags.Args()); {
 	case ok:
 		year = y
-	case flags.NArg() > 0, *asCSV && *asJPK, *correction && !*asJPK:
-		flags.Usage()
-		return ewidArgs{}, usagef("wrong arguments")
+	case flags.NArg() > 0:
+		return ewidArgs{}, usageErr("ewid", "ewid takes at most one YEAR, like 2026, got %q", flags.Args())
+	}
+
+	switch {
+	case *asCSV && *asJPK:
+		return ewidArgs{}, usageErr("ewid", "--csv and --jpk exclude each other")
+	case *correction && !*asJPK:
+		return ewidArgs{}, usageErr("ewid", "--correction goes with --jpk")
 	}
 
 	return ewidArgs{*cfgFlag, year, *asCSV, *asJPK, *correction}, nil

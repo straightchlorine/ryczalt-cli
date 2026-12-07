@@ -16,7 +16,7 @@ func cmdCheck(args []string) error {
 		return usagef("%w", err)
 	}
 	if flags.NArg() > 0 {
-		return usagef("usage: ryczalt check [-c CONFIG]")
+		return usageErr("check", "check takes no arguments, got %q", flags.Args())
 	}
 
 	b, err := openBooks(*cfgFlag)

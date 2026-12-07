@@ -18,7 +18,7 @@ func yesFlag(flags *flag.FlagSet) *bool {
 	const help = "answer yes to the question before a deletion"
 
 	yes := flags.Bool("yes", false, help)
-	flags.BoolVar(yes, "y", false, help)
+	flags.BoolVar(yes, "y", false, "short for --yes")
 
 	return yes
 }
@@ -94,11 +94,12 @@ func confirmDelete(question string, yes bool) (bool, error) {
 }
 
 // commandFlags is a flag set for the command name with -c, which every
-// command that reads the config takes.
+// command that reads the config takes. The name must be in helps: parseFlags prints that
+// command's help from it.
 func commandFlags(name string) (flags *flag.FlagSet, cfgFlag *string) {
 	flags = flag.NewFlagSet(name, flag.ContinueOnError)
 
-	return flags, flags.String("c", "", "config file")
+	return flags, flags.String("c", "", "read this `CONFIG` file instead of the default one")
 }
 
 // todayFlag declares --today on flags. The function it returns, called after
@@ -147,17 +148,21 @@ func parseYear(args []string) (year int, ok bool) {
 // parseFlags is flags.Parse that also takes flags after the arguments,
 // as in "ryczalt paid 2026-10 --on 2026-11-18"; "--" ends the flags.
 func parseFlags(flags *flag.FlagSet, args []string) error {
-	// flag errors are printed once, by main; help goes to stderr
+	// Errors are printed once, by main. The flag package would print the usage on any
+	// error as well as on -h, so it prints nothing; -h gets the help below.
 	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
 
 	var positional []string
 	for {
 		if err := flags.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				flags.SetOutput(os.Stderr)
-				flags.Usage()
+				printUsage(os.Stdout, helpText(flags.Name(), flags))
+
+				return err
 			}
-			return err
+
+			return fmt.Errorf("%w (%s)", err, usageHint(flags.Name()))
 		}
 
 		// Parse swallows the "--" that ends the flags, so it shows only as the

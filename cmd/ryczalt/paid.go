@@ -20,17 +20,16 @@ import (
 // of two.
 var periodArg = regexp.MustCompile(`^(\d{4}-\d{2})(?:\.\.(\d{4}-\d{2}))?$`)
 
-const paidUsage = `usage: ryczalt paid [-c CONFIG] [--on DATE | --on-due] PERIOD [KIND [AMOUNT]]
-       ryczalt paid [-c CONFIG] --list [YEAR]
-PERIOD is a month (2026-10) or a range (2026-01..2026-10). KIND is zus
-(social, health and FP/FS at the amounts due), social, health, fpfs or
-ryczalt; none means zus and ryczalt. AMOUNT overrides the amount due`
-
 // parsePaidArgs reads PERIOD [KIND [AMOUNT]] and the --on and --on-due
 // values. Day-by-day choices are made later, by PlanPaid.
 func parsePaidArgs(a []string, on string, onDue bool, today time.Time) (tax.PaidRequest, error) {
-	if len(a) == 0 || len(a) > 3 || (on != "" && onDue) {
-		return tax.PaidRequest{}, usagef("%s", paidUsage)
+	switch {
+	case len(a) == 0:
+		return tax.PaidRequest{}, usageErr("paid", "paid needs a PERIOD, like 2026-10")
+	case len(a) > 3:
+		return tax.PaidRequest{}, usageErr("paid", "paid takes a PERIOD, a KIND and an AMOUNT, got %d arguments", len(a))
+	case on != "" && onDue:
+		return tax.PaidRequest{}, usageErr("paid", "--on and --on-due exclude each other")
 	}
 
 	m := periodArg.FindStringSubmatch(a[0])
@@ -97,10 +96,9 @@ func giveIDs(rows []payments.Payment) {
 // cmdPaid records payments for a month or a range, or lists a year's payments with --list.
 func cmdPaid(args []string) error {
 	flags, cfgFlag := commandFlags("paid")
-	onFlag := flags.String("on", "", "date paid (default today)")
+	onFlag := flags.String("on", "", "record the payment as made on `DATE` (default today)")
 	onDue := flags.Bool("on-due", false, "record each month as paid on its deadline")
 	list := flags.Bool("list", false, "list the payments of a year")
-	flags.Usage = func() { fmt.Fprintln(os.Stderr, paidUsage) }
 
 	if err := parseFlags(flags, args); err != nil {
 		return usagef("%w", err)
@@ -240,7 +238,7 @@ func listPayments(ps, leftOut []payments.Payment, args []string, today time.Time
 	if y, ok := parseYear(args); ok {
 		year = y
 	} else if len(args) > 0 {
-		return usagef("%s", paidUsage)
+		return usageErr("paid", "paid --list takes at most one YEAR, like 2026, got %q", args)
 	}
 
 	rows := paymentTable(ps, leftOut, year)
@@ -295,7 +293,7 @@ func cmdVoid(args []string) error {
 		return usagef("%w", err)
 	}
 	if flags.NArg() == 0 {
-		return usagef("usage: ryczalt void [-c CONFIG] ID...  (ids from ryczalt paid --list)")
+		return usageErr("void", "void needs at least one payment ID, from ryczalt paid --list")
 	}
 
 	c, l, err := openLedger(*cfgFlag, "fix it before voiding a payment, or the id may be in it")

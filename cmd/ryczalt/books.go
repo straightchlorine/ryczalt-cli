@@ -149,10 +149,13 @@ func yearCommand(name string, args []string) (b *books, year int, today time.Tim
 	}
 
 	year = tax.SettledYear(today)
-	if y, ok := parseYear(flags.Args()); ok {
+	switch y, ok := parseYear(flags.Args()); {
+	case ok:
 		year = y
-	} else if flags.NArg() > 0 {
-		return nil, 0, time.Time{}, nil, usagef("usage: ryczalt %s [-c CONFIG] [--today DATE] [YEAR]", name)
+	case flags.NArg() > 1:
+		return nil, 0, time.Time{}, nil, usageErr(name, "%s takes at most one YEAR, like 2026, got %q", name, flags.Args())
+	case flags.NArg() == 1:
+		return nil, 0, time.Time{}, nil, usageErr(name, "%s takes a YEAR like 2026, got %q", name, flags.Arg(0))
 	}
 
 	b, err = openBooks(*cfgFlag)

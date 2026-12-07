@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -11,18 +12,21 @@ import (
 
 // cmdRules shows the figures a year's contributions are computed from, and the monthly contributions that follow.
 func cmdRules(args []string) error {
+	flags := flag.NewFlagSet("rules", flag.ContinueOnError)
+	if err := parseFlags(flags, args); err != nil {
+		return usagef("%w", err)
+	}
+
 	year := todayWarsaw().Year()
+
 	switch {
-	case len(args) == 1 && (args[0] == "-h" || args[0] == "--help"):
-		fmt.Print(usage)
-		return nil
-	case len(args) == 1:
+	case flags.NArg() == 1:
 		var ok bool
-		if year, ok = parseYear(args); !ok {
-			return usagef("rules takes a year like 2026, got %q", args[0])
+		if year, ok = parseYear(flags.Args()); !ok {
+			return usageErr("rules", "rules takes a year like 2026, got %q", flags.Arg(0))
 		}
-	case len(args) > 1:
-		return usagef("usage: ryczalt rules [YEAR]")
+	case flags.NArg() > 1:
+		return usageErr("rules", "rules takes at most one YEAR, like 2026, got %q", flags.Args())
 	}
 
 	w := newReport(os.Stdout)

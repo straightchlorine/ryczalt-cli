@@ -71,7 +71,7 @@ func cmdSync(args []string) error {
 		return usagef("%w", err)
 	}
 	if flags.NArg() > 0 {
-		return usagef("usage: ryczalt sync [-c CONFIG] [--delete] [--dry-run] [--yes|-y]")
+		return usageErr("sync", "sync takes no arguments, got %q", flags.Args())
 	}
 
 	c, err := loadConfig(*cfgFlag)

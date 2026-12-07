@@ -319,7 +319,8 @@ func TestCommandTableMatchesUsage(t *testing.T) {
 		listed[m[1]] = true
 	}
 
-	table := map[string]bool{}
+	// help is dispatched by execute itself, as it reads the table
+	table := map[string]bool{"help": true}
 	for _, c := range commands {
 		table[c.name] = true
 

@@ -89,13 +89,10 @@ calendar=
 # email=                        # optional
 `
 
-const initUsage = "usage: ryczalt init [-c CONFIG] [ARCHIVE]"
-
 // cmdInit writes a starter config and never overwrites an existing one.
 // The NIP comes from ksef-cli when it is installed and has one.
 func cmdInit(args []string) error {
 	flags, cfgFlag := commandFlags("init")
-	flags.Usage = func() { fmt.Fprintln(os.Stderr, initUsage) }
 
 	if err := parseFlags(flags, args); err != nil {
 		return usagef("%w", err)
@@ -107,7 +104,7 @@ func cmdInit(args []string) error {
 	case 1:
 		archive = flags.Arg(0)
 	default:
-		return usagef("%s", initUsage)
+		return usageErr("init", "init takes at most one ARCHIVE folder, got %d arguments", flags.NArg())
 	}
 
 	if strings.ContainsFunc(archive, unicode.IsControl) {

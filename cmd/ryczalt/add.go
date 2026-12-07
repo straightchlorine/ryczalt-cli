@@ -19,7 +19,7 @@ func cmdAdd(args []string) error {
 	monthFlag := flags.String(
 		"month",
 		"",
-		"month `FOLDER`, e.g. 2026-12 (default: the newest invoice's)",
+		"put the files in the folder of `YYYY-MM` (default: the newest invoice's)",
 	)
 
 	var move bool
@@ -27,20 +27,12 @@ func cmdAdd(args []string) error {
 	flags.BoolVar(&move, "m", false, "short for --move")
 	yes := yesFlag(flags)
 
-	flags.Usage = func() {
-		fmt.Fprintln(
-			os.Stderr,
-			"usage: ryczalt add [-c CONFIG] [--month YYYY-MM] [--move|-m] [--yes|-y] FILE...",
-		)
-	}
-
 	if err := parseFlags(flags, args); err != nil {
 		return usagef("%w", err)
 	}
 
 	if flags.NArg() == 0 {
-		flags.Usage()
-		return usagef("no files given")
+		return usageErr("add", "add needs at least one FILE")
 	}
 
 	c, err := loadConfig(*cfgFlag)

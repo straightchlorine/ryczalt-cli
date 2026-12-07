@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -67,6 +68,63 @@ func paint(w io.Writer, colour, s string) string {
 		return s
 	}
 	return "\x1b[" + colour + "m" + s + "\x1b[0m"
+}
+
+var (
+	helpHeading  = regexp.MustCompile(`^(?:Usage:|Subcommands:|Flags:|Config:|Exit codes:|Docs:)`)
+	helpSynopsis = regexp.MustCompile(`^(\s*(?:Usage: )?)(ryczalt(?: [a-z]+)?)( |$)`)
+	helpFlag     = regexp.MustCompile(`(^|[\s\[|])(--?[a-zA-Z][-a-zA-Z]*)`)
+	helpEntry    = regexp.MustCompile(`^  ([a-z]+)( |$)`)
+	helpFlagLine = regexp.MustCompile(`^(  )(-\S.*?)(  |$)`)
+)
+
+// colourHelp adds ANSI codes to a usage text when on is set: headings and command names in
+// bold, flags in the synopsis and the flag list in cyan, subcommand names bold cyan. It
+// changes no other character.
+func colourHelp(text string, on bool) string {
+	if !on {
+		return text
+	}
+
+	lines := strings.Split(text, "\n")
+	inList, inFlags := false, false
+
+	for i, line := range lines {
+		switch {
+		case helpSynopsis.MatchString(line):
+			line = helpSynopsis.ReplaceAllString(line, "$1\x1b["+bold+"m$2\x1b[0m$3")
+			line = helpFlag.ReplaceAllString(line, "$1\x1b["+cyan+"m$2\x1b[0m")
+		case inFlags && helpFlagLine.MatchString(line):
+			line = helpFlagLine.ReplaceAllStringFunc(line, func(l string) string {
+				m := helpFlagLine.FindStringSubmatch(l)
+				names := helpFlag.ReplaceAllString(m[2], "$1\x1b["+cyan+"m$2\x1b[0m")
+
+				return m[1] + names + m[3]
+			})
+		case inList && helpEntry.MatchString(line):
+			line = helpEntry.ReplaceAllString(line, "  \x1b["+bold+";"+cyan+"m$1\x1b[0m$2")
+		}
+
+		line = helpHeading.ReplaceAllStringFunc(line, func(h string) string {
+			return "\x1b[" + bold + "m" + h + "\x1b[0m"
+		})
+
+		switch {
+		case strings.HasPrefix(line, "\x1b["+bold+"mSubcommands:"):
+			inList = true
+		case strings.HasPrefix(line, "\x1b["+bold+"mFlags:"):
+			inFlags = true
+		}
+
+		lines[i] = line
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// printUsage writes a usage text to f, in colour when f is a terminal that takes it.
+func printUsage(f *os.File, text string) {
+	_, _ = fmt.Fprint(f, colourHelp(text, colours(f)))
 }
 
 // tag is a status tag of fixed width: [  OK  ], [ WARN ], [ FAIL ], [ INFO ].

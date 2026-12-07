@@ -242,17 +242,11 @@ func cmdNew(args []string) error {
 	dateFlag := flags.String("date", "", "issue `DATE` (default the 1st of the next month, or today if later)")
 	numberFlag := flags.String("number", "", "invoice `NUMBER` (default the previous one, renumbered)")
 
-	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: ryczalt new [-c CONFIG] [--date DATE] [--number NUMBER] [MONTH]\n"+
-			"MONTH is the month of work (default last month); the invoice goes to the folder of the issue month.")
-	}
-
 	if err := parseFlags(flags, args); err != nil {
 		return usagef("%w", err)
 	}
 	if flags.NArg() > 1 {
-		flags.Usage()
-		return usagef("too many arguments")
+		return usageErr("new", "new takes at most one MONTH, like 2026-11, got %q", flags.Args())
 	}
 
 	today := todayWarsaw()
