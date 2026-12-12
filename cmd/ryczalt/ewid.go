@@ -147,7 +147,7 @@ func printEwid(w *report, c config.Config, rows []register.Row, year int) {
 
 	const colLp, colEntered, colDoc, colKSeF, colBuyer = 0, 1, 3, 4, 5
 	table := [][]string{
-		{"Lp", "Entered", "Revenue", "Document", "KSeF number", "Buyer", c.Rate + "% PLN"},
+		{"Lp", "Entered", "Revenue", "Document", "KSeF number", "Buyer", "Revenue at " + c.Rate + "%, PLN"},
 	}
 
 	var total int64
