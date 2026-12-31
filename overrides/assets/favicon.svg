@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- a calculator -->
+  <rect width="64" height="64" rx="14" fill="#161c0b"/>
+  <rect x="12" y="8" width="40" height="48" fill="#a3e635"/>
+  <path d="M20 16h24v8H20zM20 32h8v8h-8zM36 32h8v8h-8zM20 44h8v8h-8zM36 44h8v8h-8z" fill="#161c0b"/>
+</svg>

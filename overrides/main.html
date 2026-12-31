@@ -78,6 +78,26 @@
 {% block styles %}
   {{ super() }}
   <style>
+    {#- Theme colours come from the icon: its tile is the dark background, its mark the accent -#}
+    [data-md-color-scheme="default"] {
+      --md-primary-fg-color: #4d7c0f;
+      --md-primary-fg-color--light: #65a30d;
+      --md-primary-fg-color--dark: #3f6212;
+      --md-accent-fg-color: #65a30d;
+      --md-typeset-a-color: #3f6212;
+    }
+    [data-md-color-scheme="slate"] {
+      --md-primary-fg-color: #a3e635;
+      --md-primary-fg-color--light: #a3e635;
+      --md-primary-fg-color--dark: #3f6212;
+      --md-primary-bg-color: #161c0b;
+      --md-primary-bg-color--light: #161c0bcc;
+      --md-accent-fg-color: #bef264;
+      --md-accent-bg-color: #161c0b;
+      --md-typeset-a-color: #a3e635;
+      --md-default-bg-color: #161c0b;
+      --md-code-bg-color: #212a13;
+    }
     {#- Material's default grey for code comments and variables is too light for the WCAG AA
     text contrast minimum on the light scheme. This darker grey meets it. -#}
     [data-md-color-scheme=default] {
