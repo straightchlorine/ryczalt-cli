@@ -8,7 +8,13 @@ Ryczałt, ZUS and payment deadlines for Polish sole traders, from the command li
 
 </div>
 
-<br>
+<p align="center">
+  <img src="docs/status.png"
+       alt="Terminal: ryczalt status shows 2026 month by month: invoice, revenue in PLN, ryczałt, ZUS contributions, due date and state, then the next payment, 1286.76 PLN by 20 January 2027."
+       width="800">
+</p>
+
+<p align="center"><sub>Made-up data.</sub></p>
 
 `ryczalt` reads an invoice archive (one `YYYY-MM` folder per month) and shows,
 month by month, revenue, ryczałt, ZUS contributions and payment deadlines. It
@@ -60,6 +66,16 @@ ryczalt add -m ~/Downloads/INV.pdf  # the PDF into the month folder
 ryczalt send                        # to KSeF through ksef-cli, then a copy to R2
 ryczalt paid 2026-11                # once ZUS and ryczałt are paid
 ```
+
+At the end of the year:
+
+<p align="center">
+  <img src="docs/year.png"
+       alt="Terminal: ryczalt year gives the PIT-28 figures for 2026, with an estimated refund of 762 PLN, and an estimate of the annual health settlement, 996.66 PLN to pay by 20 May."
+       width="800">
+</p>
+
+<p align="center"><sub>Made-up data.</sub></p>
 
 ## Who is it for?
 

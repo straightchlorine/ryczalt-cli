@@ -8,7 +8,13 @@ Ryczałt, ZUS i terminy płatności dla jednoosobowej działalności, z wiersza 
 
 </div>
 
-<br>
+<p align="center">
+  <img src="docs/status.png"
+       alt="Terminal: ryczalt status pokazuje rok 2026 miesiąc po miesiącu: fakturę, przychód w PLN, ryczałt, składki ZUS, termin płatności i stan, a niżej następną płatność, 1286,76 PLN do 20 stycznia 2027."
+       width="800">
+</p>
+
+<p align="center"><sub>Dane przykładowe.</sub></p>
 
 `ryczalt` czyta archiwum faktur (jeden folder `RRRR-MM` na miesiąc) i pokazuje
 miesiąc po miesiącu przychód, ryczałt, składki ZUS oraz terminy płatności.
@@ -61,6 +67,16 @@ ryczalt add -m ~/Downloads/FV.pdf   # PDF do folderu miesiąca
 ryczalt send                        # wysyłka do KSeF przez ksef-cli, kopia do R2
 ryczalt paid 2026-11                # po zapłaceniu ZUS i ryczałtu
 ```
+
+Na koniec roku:
+
+<p align="center">
+  <img src="docs/year.png"
+       alt="Terminal: ryczalt year podaje kwoty do PIT-28 za 2026 rok, z szacowanym zwrotem 762 PLN, i szacunek rocznego rozliczenia składki zdrowotnej, 996,66 PLN do zapłaty do 20 maja."
+       width="800">
+</p>
+
+<p align="center"><sub>Dane przykładowe.</sub></p>
 
 ## Dla kogo?
 
